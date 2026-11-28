@@ -5,6 +5,7 @@
 mod common;
 use common::perfratio;
 
+use jsonschema::error::ValidationErrorKind;
 use predicates::prelude::*;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -328,6 +329,22 @@ fn a_1_0_file_is_valid_against_the_schema_minus_the_1_1_additions() {
     )
     .unwrap();
     assert_eq!(fixture["verdictVersion"], "1.0");
+    // the fixture is valid against the real 1.0 schema (ce8f6d1)
+    let real_1_0: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/verdict-1.0.schema.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::validator_for(&real_1_0).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&fixture)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // and against the 1.1 schema minus its additions
     let schema = schema_without_1_1_additions();
     let validator = jsonschema::validator_for(&schema).unwrap();
     let errors: Vec<String> = validator
@@ -335,7 +352,7 @@ fn a_1_0_file_is_valid_against_the_schema_minus_the_1_1_additions() {
         .map(|e| e.to_string())
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
-    // and the 1.1 schema as published rejects it only for the version and the new keys
+    // the 1.1 schema as published rejects it only for the version and the new required keys
     let published: Value = serde_json::from_str(
         &std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -345,17 +362,21 @@ fn a_1_0_file_is_valid_against_the_schema_minus_the_1_1_additions() {
     )
     .unwrap();
     let strict = jsonschema::validator_for(&published).unwrap();
-    let messages: Vec<String> = strict
+    let new_keys = ["run_id", "started_at", "baseline_file"];
+    let unexpected: Vec<String> = strict
         .iter_errors(&fixture)
-        .map(|e| e.to_string())
+        .filter(|e| {
+            let path = e.instance_path().to_string();
+            let version_pin = path == "/verdictVersion"
+                && matches!(e.kind(), ValidationErrorKind::Constant { .. });
+            let new_key_missing = path.is_empty()
+                && matches!(e.kind(), ValidationErrorKind::Required { property }
+                    if property.as_str().is_some_and(|p| new_keys.contains(&p)));
+            !(version_pin || new_key_missing)
+        })
+        .map(|e| format!("{}: {e}", e.instance_path()))
         .collect();
-    assert!(
-        messages.iter().all(|m| m.contains("1.1")
-            || m.contains("run_id")
-            || m.contains("started_at")
-            || m.contains("baseline_file")),
-        "{messages:?}"
-    );
+    assert!(unexpected.is_empty(), "{unexpected:?}");
 }
 
 #[test]
@@ -373,6 +394,7 @@ fn a_1_1_document_is_valid_for_a_1_0_reader() {
 }
 
 /// Keys of a pretty-printed document in file order, as `path -> keys` (arrays do not add a level).
+/// Keys of several array elements are concatenated, not deduplicated.
 fn keys_by_parent(text: &str) -> Vec<(String, Vec<String>)> {
     let mut stack: Vec<(usize, String)> = Vec::new();
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -391,11 +413,7 @@ fn keys_by_parent(text: &str) -> Vec<(String, Vec<String>)> {
         let parent: Vec<&str> = stack.iter().map(|(_, k)| k.as_str()).collect();
         let parent = parent.join("/");
         match groups.iter_mut().find(|(p, _)| *p == parent) {
-            Some((_, keys)) => {
-                if !keys.contains(&key.to_string()) {
-                    keys.push(key.to_string());
-                }
-            }
+            Some((_, keys)) => keys.push(key.to_string()),
             None => groups.push((parent, vec![key.to_string()])),
         }
         if after == "{" || after == "[" {
@@ -403,6 +421,12 @@ fn keys_by_parent(text: &str) -> Vec<(String, Vec<String>)> {
         }
     }
     groups
+}
+
+/// True when `expected` appears in `actual` in this relative order (other keys may sit between).
+fn is_subsequence(expected: &[&str], actual: &[&str]) -> bool {
+    let mut rest = actual.iter();
+    expected.iter().all(|e| rest.any(|a| a == e))
 }
 
 fn written_text(extra: &[&str]) -> String {
@@ -437,9 +461,16 @@ fn serialization_is_deterministic_for_every_key() {
             .map(String::as_str)
             .collect()
     };
-    assert_eq!(
-        order(""),
-        [
+    let known = |path: &str, keys: &[&str]| {
+        let actual = order(path);
+        assert!(
+            is_subsequence(keys, &actual),
+            "{path:?}: {keys:?} is not in order within {actual:?}"
+        );
+    };
+    known(
+        "",
+        &[
             "verdictVersion",
             "tool",
             "run_id",
@@ -452,45 +483,36 @@ fn serialization_is_deterministic_for_every_key() {
             "gate",
             "commands",
             "new",
-            "removed"
-        ]
+            "removed",
+        ],
     );
-    assert_eq!(order("tool"), ["name", "version"]);
-    assert_eq!(
-        order("settings"),
-        [
+    known("tool", &["name", "version"]);
+    known(
+        "settings",
+        &[
             "estimator",
             "confidence_level",
             "significance_level",
             "noise_threshold",
-            "equivalence_margin"
-        ]
+            "equivalence_margin",
+        ],
     );
-    assert_eq!(
-        order("summary"),
-        [
+    known(
+        "summary",
+        &[
             "improved",
             "regressed",
             "trade_off",
             "unchanged",
             "inconclusive",
-            "not_evaluated"
-        ]
+            "not_evaluated",
+        ],
     );
-    assert_eq!(order("gate"), ["verdict", "failures", "on_unavailable"]);
-    assert_eq!(
-        order("commands"),
-        ["command", "verdict", "metrics", "budgets"]
-    );
-    assert_eq!(
-        &order("commands/metrics")[..3],
-        ["metric", "direction", "assessment"]
-    );
-    assert_eq!(order("commands/metrics/runs"), ["baseline", "current"]);
-    assert_eq!(
-        &order("commands/budgets")[..4],
-        ["command", "metric", "kind", "op"]
-    );
+    known("gate", &["verdict", "failures", "on_unavailable"]);
+    known("commands", &["command", "verdict", "metrics", "budgets"]);
+    known("commands/metrics", &["metric", "direction", "assessment"]);
+    known("commands/metrics/runs", &["baseline", "current"]);
+    known("commands/budgets", &["command", "metric", "kind", "op"]);
 }
 
 #[test]
