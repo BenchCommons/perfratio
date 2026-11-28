@@ -71,6 +71,7 @@ fn run() -> Result<()> {
     // Fails on consoles without ANSI support; the output is then uncolored
     let _ = colored::control::set_virtual_terminal(true);
 
+    let run_identity = perfratio::verdict::RunIdentity::now();
     let cli_arguments = get_cli_arguments(env::args_os());
 
     if let Some(shell) = cli_arguments.get_one::<String>("generate-completions") {
@@ -350,7 +351,8 @@ fn run() -> Result<()> {
     }
     if let Some(path) = cli_arguments.get_one::<String>("verdict-json") {
         if let (Some((baseline_path, _)), Some(comparison)) = (&baseline, &comparison) {
-            let document = perfratio::verdict::build(
+            let document = perfratio::verdict::build_with(
+                run_identity,
                 comparison,
                 budget_report.as_ref(),
                 baseline_path,

@@ -224,7 +224,13 @@ is exported as `"[redacted]"` (a warning names the key). The key is split at `_`
 camelCase and is redacted if a segment is `token`, `secret`, `password`, `passwd`, `passphrase`,
 `credential`, `credentials` or `apikey`, or `key` right after `api`, `access`, `secret`,
 `private`, `ssh`, `auth` or `priv` (`api_key`, `AccessKey`); `key`, `cache_key` and `sort_key`
-are kept. `--no-redact-meta` turns this off. Nothing else is redacted.
+are kept. `--no-redact-meta` turns this off. Nothing else is redacted by default.
+
+`--redact-command-line` (opt-in) goes further in `perfratio.command_line`, and so in the
+`--evidence` bundle: it replaces by `[redacted]` the values of `--setup`, `--prepare`,
+`--conclude` and `--cleanup`, the value of a `--meta` whose key names a secret (also with
+`--no-redact-meta`), and the arguments of the benchmarked commands (`curl [redacted]`).
+`results[].command` is not changed, because `--compare` matches on it.
 
 The contract is a top-level `"schemaVersion": "MAJOR.MINOR"` string. Consumers must ignore
 unknown keys and accept any MINOR version of the MAJOR version they support. A removed or

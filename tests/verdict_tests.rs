@@ -74,7 +74,7 @@ const SAME_OTHER: &str = "sleep 0.05 0 0 1000";
 fn an_unchanged_run_is_unchanged() {
     let (doc, assert) = verdict(SAME_APP, SAME_OTHER, &[]);
     assert.success();
-    assert_eq!(doc["verdictVersion"], "1.0");
+    assert_eq!(doc["verdictVersion"], "1.1");
     assert_eq!(doc["verdict"], "unchanged");
     assert_eq!(doc["summary"]["unchanged"], 2);
     let wall = metric(&doc, "app", "wall");
@@ -100,7 +100,7 @@ fn the_first_key_is_the_version() {
         .success();
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(
-        text.starts_with("{\n  \"verdictVersion\": \"1.0\","),
+        text.starts_with("{\n  \"verdictVersion\": \"1.1\","),
         "{text}"
     );
 }
@@ -302,4 +302,18 @@ fn equivalence_is_reported_with_a_margin() {
     assert_eq!(wall["assessment"], "equivalent");
     assert!(wall["equivalence_p_value"].as_f64().unwrap() < 0.05);
     assert_eq!(doc["verdict"], "unchanged");
+}
+
+#[test]
+fn the_verdict_has_a_run_identity_and_the_baseline_file_name() {
+    let (first, assert) = verdict(SAME_APP, SAME_OTHER, &[]);
+    assert.success();
+    let (second, _) = verdict(SAME_APP, SAME_OTHER, &[]);
+    let id = first["run_id"].as_str().unwrap();
+    assert!(!id.is_empty());
+    assert_ne!(first["run_id"], second["run_id"]);
+    let started = first["started_at"].as_str().unwrap();
+    assert!(started.ends_with('Z') && started.len() == 20, "{started}");
+    // the baseline is a path inside a temporary directory; only its file name is kept
+    assert_eq!(first["baseline"], "baseline.json");
 }

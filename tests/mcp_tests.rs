@@ -211,7 +211,7 @@ fn capabilities_reports_limits_and_allow_list() {
     let result = &out[0]["result"];
     assert_eq!(result["isError"], Value::Null);
     let c = &result["structuredContent"];
-    assert_eq!(c["verdictVersion"], "1.0");
+    assert_eq!(c["verdictVersion"], "1.1");
     assert_eq!(c["limits"]["max_runs"], 1000);
     assert_eq!(c["allowed_programs"], json!(["true"]));
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -234,8 +234,10 @@ fn compare_two_exports_gives_a_verdict() {
     );
     let v = &out[0]["result"]["structuredContent"];
     assert_eq!(out[0]["result"]["isError"], Value::Null, "{out:?}");
-    assert_eq!(v["verdictVersion"], "1.0");
+    assert_eq!(v["verdictVersion"], "1.1");
     assert_eq!(v["baseline"], "base.json");
+    assert!(!v["run_id"].as_str().unwrap().is_empty());
+    assert!(v["started_at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(v["verdict"], "trade_off");
     let metrics = v["commands"][0]["metrics"].as_array().unwrap();
     let wall = metrics.iter().find(|m| m["metric"] == "wall").unwrap();

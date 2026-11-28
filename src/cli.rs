@@ -1440,6 +1440,21 @@ pub fn build_command() -> Command {
                 ),
         )
         .arg(
+            Arg::new("redact-command-line")
+                .long("redact-command-line")
+                .action(ArgAction::SetTrue)
+                .help("Replace what may carry a secret in 'perfratio.command_line' by \"[redacted]\".")
+                .long_help(
+                    "Opt in: in 'perfratio.command_line' of the JSON export (and so in the \
+                     '--evidence' bundle, which copies it) replace by \"[redacted]\" the value of \
+                     '--setup', '--prepare', '--conclude' and '--cleanup', the value of a '--meta' \
+                     whose key names a secret (also with '--no-redact-meta'), and every argument \
+                     of the benchmarked commands (only the program word is kept). The commands \
+                     stay as typed in 'results[].command', which '--compare' matches on, so \
+                     keep secrets out of them in any case. Without this option the command line is exported as typed.",
+                ),
+        )
+        .arg(
             Arg::new("require-compatible-env")
                 .long("require-compatible-env")
                 .action(ArgAction::SetTrue)

@@ -553,6 +553,124 @@ fn redact_power_meter(args: &mut [String]) {
     }
 }
 
+/// Options whose value is a command that can carry a secret (a token in a URL, a password):
+/// `(long name, short name)`. `--redact-command-line` replaces their values.
+#[cfg(feature = "cli")]
+const COMMAND_VALUE_OPTIONS: [(&str, char); 4] = [
+    ("setup", 's'),
+    ("prepare", 'p'),
+    ("conclude", 'C'),
+    ("cleanup", 'c'),
+];
+
+/// Replace what may carry a secret in an exported command line by
+/// [`crate::environment::REDACTED`] (`--redact-command-line`, #22 M3):
+/// - the value of `--setup`, `--prepare`, `--conclude` and `--cleanup`;
+/// - the value of a `--meta KEY=VALUE` whose key names a secret
+///   ([`crate::environment::is_secret_key`]), also with `--no-redact-meta`;
+/// - every argument of a benchmarked command: only its program word is kept
+///   (`curl -H "Authorization: ..."` becomes `curl [redacted]`).
+///
+/// `command` is the clap definition, which tells options that take a value from flags and from
+/// the benchmarked commands. The number of elements does not change.
+#[cfg(feature = "cli")]
+pub(crate) fn redact_command_line(args: Vec<String>, command: &clap::Command) -> Vec<String> {
+    use crate::environment::{is_secret_key, REDACTED};
+    let takes_value = |arg: &clap::Arg| {
+        arg.get_num_args()
+            .map_or(arg.get_action().takes_values(), |n| n.min_values() > 0)
+    };
+    let find_long = |name: &str| {
+        command
+            .get_arguments()
+            .find(|a| a.get_long() == Some(name))
+            .map(|a| (a.get_id().as_str().to_string(), takes_value(a)))
+    };
+    let find_short = |c: char| {
+        command
+            .get_arguments()
+            .find(|a| a.get_short() == Some(c))
+            .map(|a| (a.get_id().as_str().to_string(), takes_value(a)))
+    };
+    let redact_value = |id: &str, value: &str| -> String {
+        if COMMAND_VALUE_OPTIONS.iter().any(|(long, _)| *long == id) {
+            REDACTED.to_string()
+        } else if id == "meta" {
+            match value.split_once('=') {
+                Some((key, _)) if is_secret_key(key) => format!("{key}={REDACTED}"),
+                _ => value.to_string(),
+            }
+        } else {
+            value.to_string()
+        }
+    };
+    let redact_positional = |value: &str| -> String {
+        // A lone `-` reads the commands from stdin
+        match value.split_once(char::is_whitespace) {
+            Some((program, rest)) if !rest.trim().is_empty() => format!("{program} {REDACTED}"),
+            _ => value.to_string(),
+        }
+    };
+
+    let mut out = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    out.extend(args.next()); // the program
+    let mut only_positionals = false;
+    // Id of an option waiting for its value in the next argument
+    let mut pending: Option<String> = None;
+    for arg in args {
+        if let Some(id) = pending.take() {
+            out.push(redact_value(&id, &arg));
+        } else if only_positionals {
+            out.push(redact_positional(&arg));
+        } else if arg == "--" {
+            only_positionals = true;
+            out.push(arg);
+        } else if let Some(long) = arg.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            match (find_long(name), attached) {
+                (Some((id, _)), Some(value)) => {
+                    out.push(format!("--{name}={}", redact_value(&id, value)))
+                }
+                (Some((id, true)), None) => {
+                    pending = Some(id);
+                    out.push(arg);
+                }
+                _ => out.push(arg),
+            }
+        } else if arg.len() > 1 && arg.starts_with('-') {
+            // One or more short flags; the first one that takes a value ends the cluster
+            let mut kept = String::from("-");
+            for (index, c) in arg.char_indices().skip(1) {
+                kept.push(c);
+                match find_short(c) {
+                    Some((id, true)) => {
+                        let rest = &arg[index + c.len_utf8()..];
+                        if rest.is_empty() {
+                            pending = Some(id);
+                        } else {
+                            kept.push_str(&redact_value(&id, rest));
+                        }
+                        break;
+                    }
+                    Some(_) => {}
+                    None => {
+                        kept.push_str(&arg[index + c.len_utf8()..]);
+                        break;
+                    }
+                }
+            }
+            out.push(kept);
+        } else {
+            out.push(redact_positional(&arg));
+        }
+    }
+    out
+}
+
 /// Parse `--label KEY=VALUE` arguments. Keys may contain letters, digits,
 /// `_`, `.` and `-`; duplicate keys are rejected.
 pub fn parse_labels<'a>(
@@ -578,7 +696,7 @@ pub fn parse_labels<'a>(
 }
 
 /// Format seconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`.
-fn format_rfc3339_utc(secs: u64) -> String {
+pub(crate) fn format_rfc3339_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
@@ -645,6 +763,107 @@ mod tests {
         assert_eq!(
             command_line(args),
             vec!["perfratio", "--power-meter=<redacted>", "true"]
+        );
+    }
+
+    #[cfg(feature = "cli")]
+    fn redacted(args: &[&str]) -> Vec<String> {
+        redact_command_line(
+            args.iter().map(|a| a.to_string()).collect(),
+            &crate::cli::build_command(),
+        )
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn redact_command_line_hides_command_options() {
+        assert_eq!(
+            redacted(&[
+                "perfratio",
+                "--setup",
+                "login --token abc",
+                "--prepare=make TOKEN=abc",
+                "-C",
+                "x",
+                "-cclean secret",
+                "-N",
+                "-r",
+                "5",
+                "--runs=3",
+                "true",
+            ]),
+            vec![
+                "perfratio",
+                "--setup",
+                "[redacted]",
+                "--prepare=[redacted]",
+                "-C",
+                "[redacted]",
+                "-c[redacted]",
+                "-N",
+                "-r",
+                "5",
+                "--runs=3",
+                "true",
+            ]
+        );
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn redact_command_line_keeps_the_program_of_a_command_only() {
+        assert_eq!(
+            redacted(&[
+                "perfratio",
+                "-n",
+                "api",
+                "curl -H 'Authorization: Bearer abc'",
+                "--",
+                "ls -l",
+                "-"
+            ]),
+            vec![
+                "perfratio",
+                "-n",
+                "api",
+                "curl [redacted]",
+                "--",
+                "ls [redacted]",
+                "-"
+            ]
+        );
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn redact_command_line_applies_the_meta_key_rule() {
+        assert_eq!(
+            redacted(&[
+                "perfratio",
+                "--meta",
+                "api_key=abc",
+                "--meta=db.password=pw",
+                "--meta",
+                "compiler=gcc",
+                "--meta",
+                "git",
+                "--meta",
+                "cache_key=k",
+                "true"
+            ]),
+            vec![
+                "perfratio",
+                "--meta",
+                "api_key=[redacted]",
+                "--meta=db.password=[redacted]",
+                "--meta",
+                "compiler=gcc",
+                "--meta",
+                "git",
+                "--meta",
+                "cache_key=k",
+                "true"
+            ]
         );
     }
 
