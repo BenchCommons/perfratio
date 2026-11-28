@@ -1,11 +1,12 @@
 //! Evidence bundle (`--evidence DIR`, `--verify-evidence DIR`): one directory with the
 //! results of a run and everything needed to audit them, protected by SHA-256 hashes.
-//! See `docs/specs/evidence-bundle.md` (#375).
+//! See `docs/specs/evidence-bundle.md` (#375, #446).
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -162,10 +163,29 @@ pub fn bundle_files(results_json: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>>
 }
 
 /// Fail before the benchmarks run if `dir` cannot receive a bundle: it must be absent or an
-/// empty directory. The directory is created.
+/// empty directory (not a symlink). Nothing is created at `dir` itself: the bundle is staged
+/// beside it and published by one rename (#446). Missing parents are created, and a staging
+/// directory is created and removed as a probe, so an unwritable location fails now.
 pub fn prepare(dir: &Path) -> Result<()> {
-    if dir.exists() {
-        if !dir.is_dir() {
+    check_not_cwd_or_mountpoint(dir)?;
+    check_destination(dir)?;
+    let dir = absolute(dir)?;
+    let probe = Staging::create(&dir).with_context(|| {
+        format!(
+            "Could not create a staging directory beside the evidence directory '{}'",
+            dir.display()
+        )
+    })?;
+    drop(probe);
+    Ok(())
+}
+
+fn check_destination(dir: &Path) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            bail!("'{}' is a symbolic link", dir.display());
+        }
+        if !meta.is_dir() {
             bail!("'{}' exists and is not a directory", dir.display());
         }
         if fs::read_dir(dir)?.next().is_some() {
@@ -175,43 +195,171 @@ pub fn prepare(dir: &Path) -> Result<()> {
             );
         }
     }
-    create_private_dir(dir).with_context(|| {
-        format!(
-            "Could not create the evidence directory '{}'",
-            dir.display()
-        )
-    })
+    Ok(())
 }
 
-/// Creates `dir` (and missing parents with the default mode). A new `dir` is private (0700 on
-/// Unix) because the bundle holds the command line and the environment. An existing empty
-/// directory keeps its mode.
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    if dir.is_dir() {
+/// Publication replaces `dir` by a rename, which would swap the inode of the working directory
+/// (or of a directory above it) and cannot replace a mountpoint. Refuse both before measuring.
+fn check_not_cwd_or_mountpoint(dir: &Path) -> Result<()> {
+    // An absent destination is created by the rename: it is neither the cwd nor a mountpoint.
+    let Ok(canonical) = dir.canonicalize() else {
         return Ok(());
+    };
+    if let Ok(cwd) = std::env::current_dir().and_then(|c| c.canonicalize()) {
+        if cwd.starts_with(&canonical) {
+            bail!(
+                "The evidence directory '{}' is the current working directory or one of its \
+                 ancestors: publishing the bundle would replace it. Give a new or empty \
+                 directory that does not contain the working directory",
+                dir.display()
+            );
+        }
     }
-    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(parent) = canonical.parent() {
+            if fs::metadata(&canonical)?.dev() != fs::metadata(parent)?.dev() {
+                bail!(
+                    "The evidence directory '{}' is a mountpoint: it cannot be replaced by \
+                     the staged bundle. Give a directory inside it, or a path that is not a \
+                     mountpoint",
+                    dir.display()
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
-/// Write the bundle for the JSON export `results_json` into `dir`
+/// `dir` with a file name and an existing parent (created if missing), so a sibling can be named
+fn absolute(dir: &Path) -> Result<PathBuf> {
+    let full = if dir.exists() {
+        dir.canonicalize()?
+    } else {
+        std::path::absolute(dir)?
+    };
+    if full.file_name().is_none() {
+        bail!("'{}' is not a usable evidence directory", dir.display());
+    }
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Could not create the directory '{}'", parent.display()))?;
+    }
+    Ok(full)
+}
+
+/// Staging directories of this process that a Ctrl-C must remove
+static STAGING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn cleanup_registered(registry: &Mutex<Vec<PathBuf>>) {
+    let paths = match registry.lock() {
+        Ok(mut guard) => std::mem::take(&mut *guard),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    };
+    for path in paths {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+/// Remove the staging directories still in progress. Called by the Ctrl-C handler before it
+/// exits the process, where no destructor runs.
+pub fn cleanup_staging() {
+    cleanup_registered(&STAGING);
+}
+
+/// A private directory `<dir>.perfratio-staging-<pid>` beside the destination, removed on drop
+/// unless published
+struct Staging {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Staging {
+    /// `mkdir` fails if the path exists (also a planted symlink), so it is never reused
+    fn create(dir: &Path) -> std::io::Result<Self> {
+        let mut name = dir
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("invalid directory name"))?
+            .to_os_string();
+        name.push(format!(".perfratio-staging-{}", std::process::id()));
+        let path = dir.with_file_name(name);
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&path)?;
+        if let Ok(mut registry) = STAGING.lock() {
+            registry.push(path.clone());
+        }
+        Ok(Self { path, armed: true })
+    }
+
+    fn forget(&mut self) {
+        self.armed = false;
+        if let Ok(mut registry) = STAGING.lock() {
+            registry.retain(|p| p != &self.path);
+        }
+    }
+
+    /// Rename the staging directory to `dir`, which is absent or an empty directory
+    fn publish(&mut self, dir: &Path) -> std::io::Result<()> {
+        // POSIX `rename` replaces an empty directory atomically and fails if it is not empty.
+        // Windows refuses an existing destination: remove the empty directory (`remove_dir`
+        // fails if it has content) right before the rename.
+        #[cfg(windows)]
+        if dir.is_dir() {
+            fs::remove_dir(dir)?;
+        }
+        fs::rename(&self.path, dir)?;
+        self.forget();
+        Ok(())
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+            self.forget();
+        }
+    }
+}
+
+/// Write the bundle for the JSON export `results_json` to `dir`: all files go to a staging
+/// directory beside it, `--verify-evidence` runs on the staging directory, and only then it is
+/// renamed to `dir`. On any error or Ctrl-C neither `dir` nor the staging directory is left.
 pub fn write(dir: &Path, results_json: &[u8]) -> Result<()> {
+    write_with(dir, results_json, &|_, _| Ok(()))
+}
+
+/// `write` with `step(staging, n)` called after the `n`-th file (the manifest is the last)
+fn write_with(
+    dir: &Path,
+    results_json: &[u8],
+    step: &dyn Fn(&Path, usize) -> Result<()>,
+) -> Result<()> {
     let files = bundle_files(results_json)?;
     let document: Value = serde_json::from_slice(results_json)?;
+    check_destination(dir)?;
+    let dir = absolute(dir)?;
+    let mut staging = Staging::create(&dir).with_context(|| {
+        format!(
+            "Could not create a staging directory beside '{}'",
+            dir.display()
+        )
+    })?;
+    let stage = staging.path.clone();
+
     let mut entries = Vec::new();
-    for (name, content) in &files {
-        write_new(&dir.join(name), content)
-            .with_context(|| format!("Could not write '{}'", dir.join(name).display()))?;
+    for (n, (name, content)) in files.iter().enumerate() {
+        write_new(&stage.join(name), content)
+            .with_context(|| format!("Could not write '{}'", stage.join(name).display()))?;
         entries.push(FileEntry {
             path: (*name).to_string(),
             sha256: sha256_hex(content),
             bytes: content.len() as u64,
         });
+        step(&stage, n + 1)?;
     }
     let manifest = Manifest {
         format: FORMAT.to_string(),
@@ -229,8 +377,23 @@ pub fn write(dir: &Path, results_json: &[u8]) -> Result<()> {
     };
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
-    write_new(&dir.join(MANIFEST), &bytes)
-        .with_context(|| format!("Could not write '{}'", dir.join(MANIFEST).display()))
+    write_new(&stage.join(MANIFEST), &bytes)
+        .with_context(|| format!("Could not write '{}'", stage.join(MANIFEST).display()))?;
+    step(&stage, files.len() + 1)?;
+
+    let report = verify(&stage);
+    if !report.is_ok() {
+        bail!(
+            "The evidence bundle failed its own verification, nothing was published: {}",
+            report.problems.join("; ")
+        );
+    }
+    staging.publish(&dir).with_context(|| {
+        format!(
+            "Could not publish the evidence bundle to '{}' (it must be absent or an empty directory)",
+            dir.display()
+        )
+    })
 }
 
 /// Write `content` to `path` atomically: into a temporary file in the same directory
@@ -505,15 +668,143 @@ fn verify_raw(dir: &Path) -> Verification {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    const DOC: &[u8] = br#"{"results":[{"command":"a","times":[0.1]}]}"#;
+
+    fn leftovers(root: &Path) -> Vec<String> {
+        fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
-    fn new_evidence_directory_is_private() {
-        use std::os::unix::fs::PermissionsExt;
+    fn prepare_creates_nothing_at_the_destination() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("a").join("bundle");
         prepare(&dir).unwrap();
-        let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700);
+        assert!(!dir.exists());
+        assert!(leftovers(&root.path().join("a")).is_empty());
+    }
+
+    #[test]
+    fn prepare_refuses_the_cwd_and_its_ancestors() {
+        // the test process cwd is the crate root: it is itself, and its parent is an ancestor
+        let cwd = std::env::current_dir().unwrap();
+        for dir in [
+            cwd.clone(),
+            cwd.join("."),
+            cwd.parent().unwrap().to_path_buf(),
+        ] {
+            let err = prepare(&dir).unwrap_err().to_string();
+            assert!(err.contains("current working directory"), "{err}");
+        }
+    }
+
+    #[test]
+    fn prepare_accepts_an_empty_directory_that_is_not_an_ancestor_of_the_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("empty");
+        fs::create_dir(&dir).unwrap();
+        prepare(&dir).unwrap();
+        assert!(dir.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepare_refuses_a_mountpoint() {
+        // /dev/shm is a tmpfs mounted below /dev; it is empty only by luck, so skip otherwise
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir() || fs::read_dir(shm).map_or(true, |mut d| d.next().is_some()) {
+            return;
+        }
+        let err = prepare(shm).unwrap_err().to_string();
+        assert!(err.contains("mountpoint"), "{err}");
+    }
+
+    #[test]
+    fn success_publishes_a_verified_private_bundle() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        write(&dir, DOC).unwrap();
+        assert!(verify(&dir).is_ok());
+        assert_eq!(leftovers(root.path()), ["bundle"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+    }
+
+    #[test]
+    fn an_empty_destination_is_replaced_and_a_full_one_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        fs::create_dir(&dir).unwrap();
+        write(&dir, DOC).unwrap();
+        assert!(verify(&dir).is_ok());
+
+        let full = root.path().join("full");
+        fs::create_dir(&full).unwrap();
+        fs::write(full.join("keep"), "x").unwrap();
+        assert!(write(&full, DOC).is_err());
+        assert_eq!(fs::read_to_string(full.join("keep")).unwrap(), "x");
+        assert_eq!(leftovers(&full), ["keep"]);
+        assert!(!leftovers(root.path()).iter().any(|n| n.contains("staging")));
+    }
+
+    #[test]
+    fn a_failure_midway_leaves_neither_destination_nor_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        let fail = |_: &Path, n: usize| -> Result<()> {
+            if n == 3 {
+                bail!("injected");
+            }
+            Ok(())
+        };
+        let err = write_with(&dir, DOC, &fail).unwrap_err();
+        assert!(err.to_string().contains("injected"));
+        assert!(leftovers(root.path()).is_empty());
+    }
+
+    #[test]
+    fn a_bundle_that_fails_verification_is_not_published() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        let tamper = |stage: &Path, n: usize| -> Result<()> {
+            if n == 8 {
+                fs::write(stage.join("results.json"), "tampered")?;
+            }
+            Ok(())
+        };
+        let err = write_with(&dir, DOC, &tamper).unwrap_err();
+        assert!(err.to_string().contains("nothing was published"), "{err}");
+        assert!(leftovers(root.path()).is_empty());
+    }
+
+    #[test]
+    fn a_planted_staging_path_is_neither_followed_nor_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bundle");
+        let staging = root
+            .path()
+            .join(format!("bundle.perfratio-staging-{}", std::process::id()));
+        fs::write(&staging, "mine").unwrap();
+        assert!(write(&dir, DOC).is_err());
+        assert_eq!(fs::read_to_string(&staging).unwrap(), "mine");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_ctrl_c_cleanup_removes_registered_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("s");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("f"), "x").unwrap();
+        let registry = Mutex::new(vec![path.clone()]);
+        cleanup_registered(&registry);
+        assert!(!path.exists());
     }
 
     #[test]

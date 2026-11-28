@@ -47,6 +47,10 @@ pub const MAX_METRICS: usize = 64;
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a plugin has to answer any other request.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long perfratio waits for a second line after a reply, and before `shutdown`. Anything
+/// that arrives in this window answers no request. The wait is outside the timed interval,
+/// except after `start`, where there is none (the window of the plugin is open).
+pub const DRAIN_TIMEOUT: Duration = Duration::from_millis(10);
 
 /// What the descriptor of a collector metric says.
 #[derive(Debug, Clone, PartialEq)]
@@ -292,6 +296,19 @@ fn spawn_reader<R: BufRead + Send + 'static>(mut input: R) -> Receiver<Line> {
     replies
 }
 
+/// Where a session is in the strict request and reply exchange. One request is in flight at a
+/// time; every line read outside `Awaiting` is a protocol error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// No request is in flight: the plugin must be silent.
+    Idle,
+    /// A request of this kind (`hello`, `start`, `stop`, `read`) was sent and exactly one
+    /// reply is due.
+    Awaiting(&'static str),
+    /// The session ended after a protocol error or `shutdown`; nothing more is sent.
+    Closed,
+}
+
 /// A running plugin.
 pub struct Session {
     path: PathBuf,
@@ -300,6 +317,9 @@ pub struct Session {
     child: Child,
     stdin: Option<ChildStdin>,
     replies: Receiver<Line>,
+    state: State,
+    /// How long to wait for a stray line after a reply and before `shutdown`.
+    drain: Duration,
 }
 
 impl Session {
@@ -328,9 +348,11 @@ impl Session {
             child,
             stdin,
             replies,
+            state: State::Idle,
+            drain: DRAIN_TIMEOUT,
         };
         session.send(&json!({"type": "hello", "protocol": PROTOCOL_VERSION}))?;
-        let line = session.receive(HELLO_TIMEOUT)?;
+        let line = session.receive(HELLO_TIMEOUT, true)?;
         let (name, metrics) =
             parse_hello(&line).with_context(|| format!("collector plugin {path:?}"))?;
         session.name = name;
@@ -346,68 +368,121 @@ impl Session {
         &self.metrics
     }
 
-    /// A line that is waiting before a request was sent answers no request: the protocol is
-    /// strict request and reply, so the session is ended instead of reading the replies out of
-    /// order.
-    fn reject_unsolicited(&mut self) -> Result<()> {
-        let text = match self.replies.try_recv() {
-            Err(_) => return Ok(()),
-            Ok(Ok(Some(line))) => line,
-            Ok(Ok(None)) => String::from("(end of output)"),
-            Ok(Err(e)) => format!("(unreadable: {e})"),
+    /// Ends the session with a protocol error for `line` (an unsolicited line).
+    fn protocol_error(&mut self, line: Line, context: &str) -> anyhow::Error {
+        let text = match line {
+            Ok(Some(line)) => line,
+            Ok(None) => String::from("(end of output)"),
+            Err(e) => format!("(unreadable: {e})"),
         };
         let shown: String = text.chars().take(80).collect();
-        let message = format!(
-            "the collector plugin {:?} sent a line that answers no request: {}",
-            self.path,
-            shown.escape_debug()
-        );
         let _ = self.child.kill();
         self.stdin = None;
-        bail!(message)
+        self.state = State::Closed;
+        anyhow!(
+            "the collector plugin {:?} sent a line that answers no request {context}: {}",
+            self.path,
+            shown.escape_debug()
+        )
+    }
+
+    /// In `Idle`, a line that is waiting (waiting up to `wait` for one) answers no request: the
+    /// protocol is strict request and reply, so the session is ended instead of reading the
+    /// replies out of order.
+    fn reject_unsolicited(&mut self, wait: Duration, context: &str) -> Result<()> {
+        let line = if wait.is_zero() {
+            self.replies.try_recv().ok()
+        } else {
+            self.replies.recv_timeout(wait).ok()
+        };
+        match line {
+            None => Ok(()),
+            Some(line) => Err(self.protocol_error(line, context)),
+        }
     }
 
     fn send(&mut self, message: &Value) -> Result<()> {
-        if message["type"] != "hello" && message["type"] != "shutdown" {
-            self.reject_unsolicited()?;
+        let kind = match message["type"].as_str() {
+            Some("hello") => "hello",
+            Some("start") => "start",
+            Some("stop") => "stop",
+            Some("read") => "read",
+            _ => "shutdown",
+        };
+        ensure!(
+            self.state != State::Closed && self.stdin.is_some(),
+            "the plugin is shut down"
+        );
+        if kind != "shutdown" {
+            ensure!(
+                self.state == State::Idle,
+                "a request is already in flight to the collector plugin {:?}",
+                self.path
+            );
+            if kind != "hello" {
+                self.reject_unsolicited(Duration::ZERO, &format!("before '{kind}'"))?;
+            }
         }
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| anyhow!("the plugin is shut down"))?;
+        let stdin = self.stdin.as_mut().expect("checked above");
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
         stdin
             .write_all(&line)
             .and_then(|()| stdin.flush())
-            .with_context(|| format!("could not write to the collector plugin {:?}", self.path))
+            .with_context(|| format!("could not write to the collector plugin {:?}", self.path))?;
+        if kind != "shutdown" {
+            self.state = State::Awaiting(kind);
+        }
+        Ok(())
     }
 
-    fn receive(&mut self, timeout: Duration) -> Result<String> {
-        match self.replies.recv_timeout(timeout) {
-            Ok(Ok(Some(line))) => Ok(line),
-            Ok(Ok(None)) | Err(RecvTimeoutError::Disconnected) => bail!(
-                "the collector plugin {:?} closed its output unexpectedly",
+    /// Reads the one reply of the request in flight, then checks that nothing follows it.
+    fn receive(&mut self, timeout: Duration, drain: bool) -> Result<String> {
+        let State::Awaiting(kind) = self.state else {
+            bail!(
+                "no request is in flight to the collector plugin {:?}",
                 self.path
-            ),
+            )
+        };
+        let line = match self.replies.recv_timeout(timeout) {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) | Err(RecvTimeoutError::Disconnected) => {
+                self.state = State::Closed;
+                bail!(
+                    "the collector plugin {:?} closed its output unexpectedly",
+                    self.path
+                )
+            }
             Ok(Err(e)) => {
-                Err(e).with_context(|| format!("collector plugin {:?} sent bad data", self.path))
+                self.state = State::Closed;
+                return Err(e)
+                    .with_context(|| format!("collector plugin {:?} sent bad data", self.path));
             }
             Err(RecvTimeoutError::Timeout) => {
                 // A stuck plugin must not hang the benchmark
                 let _ = self.child.kill();
+                self.state = State::Closed;
                 bail!(
                     "the collector plugin {:?} did not answer within {} s",
                     self.path,
                     timeout.as_secs()
                 )
             }
+        };
+        self.state = State::Idle;
+        // A second line is a duplicate reply. It also exposes a stray line that was read as the
+        // reply of this request: the real reply then follows it.
+        // `start` skips it: the plugin is measuring from the moment it replies, so the wait
+        // would fall inside the measured interval. The check before the next request covers it.
+        if drain {
+            self.reject_unsolicited(self.drain, &format!("after the '{kind}' reply"))?;
         }
+        Ok(line)
     }
 
     fn request_ok(&mut self, kind: &str, run: u64) -> Result<()> {
         self.send(&json!({"type": kind, "run": run}))?;
-        let line = self.receive(REPLY_TIMEOUT)?;
+        let line = self.receive(REPLY_TIMEOUT, kind != "start")?;
         let value: Value = serde_json::from_str(&line)
             .with_context(|| format!("malformed '{kind}' reply from '{}'", self.name))?;
         check_reply_type(&value, "ok").with_context(|| format!("collector '{}'", self.name))
@@ -424,25 +499,46 @@ impl Session {
     /// Reads the metrics of the run that was stopped.
     pub fn read_run(&mut self, run: u64) -> Result<BTreeMap<String, f64>> {
         self.send(&json!({"type": "read", "run": run}))?;
-        let line = self.receive(REPLY_TIMEOUT)?;
+        let line = self.receive(REPLY_TIMEOUT, true)?;
         parse_metrics(&line, &self.metrics).with_context(|| format!("collector '{}'", self.name))
     }
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
+impl Session {
+    /// Ends the session: a plugin that sent a line after its last reply is a protocol error.
+    /// Never waits more than about [`DRAIN_TIMEOUT`] + 0.5 s.
+    fn close(&mut self) -> Result<()> {
+        let verdict = if self.state == State::Idle {
+            self.reject_unsolicited(self.drain, "before 'shutdown'")
+        } else {
+            Ok(())
+        };
         // Ask politely, then close stdin; do not wait for a stuck plugin
         let _ = self.send(&json!({"type": "shutdown"}));
+        self.state = State::Closed;
         self.stdin = None;
         let deadline = std::time::Instant::now() + Duration::from_millis(500);
         while std::time::Instant::now() < deadline {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
+                return verdict;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        verdict
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // `shutdown()` reports the verdict; here only the process is cleaned up
+        if self.state != State::Closed || self.stdin.is_some() {
+            let _ = self.close();
+        } else {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -477,10 +573,17 @@ pub fn init(paths: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Stops the plugins (they receive `shutdown`).
-pub fn shutdown() {
+/// Stops the plugins (they receive `shutdown`). A plugin that sent a line after its last
+/// reply is a protocol error, reported after every plugin was stopped.
+pub fn shutdown() -> Result<()> {
     ACTIVE.store(false, Ordering::SeqCst);
-    sessions().clear();
+    let mut first_error = None;
+    for mut session in std::mem::take(&mut *sessions()) {
+        if let Err(e) = session.close() {
+            first_error.get_or_insert(e);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 /// `true` if plugins are running.
@@ -589,6 +692,8 @@ mod tests {
             child,
             stdin,
             replies,
+            state: State::Idle,
+            drain: DRAIN_TIMEOUT,
         };
         std::thread::sleep(Duration::from_millis(200));
         let error = session.start_run(0).unwrap_err().to_string();
@@ -596,6 +701,127 @@ mod tests {
         assert!(!error.contains('\u{1b}'), "{error:?}");
         // the session is over
         assert!(session.start_run(1).is_err());
+    }
+
+    /// A session over `cat` whose replies the test feeds by hand.
+    fn manual_session() -> (Session, mpsc::SyncSender<Line>) {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("cat");
+        let stdin = child.stdin.take();
+        let (sender, replies) = mpsc::sync_channel(REPLY_QUEUE);
+        let session = Session {
+            path: PathBuf::from("./p"),
+            name: "p".into(),
+            metrics: Vec::new(),
+            child,
+            stdin,
+            replies,
+            state: State::Idle,
+            // far wider than any scheduling delay in the tests; they never wait it out
+            drain: Duration::from_secs(2),
+        };
+        (session, sender)
+    }
+
+    fn line(text: &str) -> Line {
+        Ok(Some(text.to_string()))
+    }
+
+    /// Sends `lines` from another thread after the request was written.
+    fn answer_later(sender: mpsc::SyncSender<Line>, lines: Vec<&'static str>) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            for text in lines {
+                let _ = sender.send(line(text));
+            }
+        });
+    }
+
+    #[test]
+    fn a_valid_exchange_keeps_the_session_idle_and_shuts_down_cleanly() {
+        let (mut session, sender) = manual_session();
+        for run in 0..2 {
+            answer_later(sender.clone(), vec![r#"{"type":"ok"}"#]);
+            session.start_run(run).unwrap();
+            assert_eq!(session.state, State::Idle);
+        }
+        assert!(session.close().is_ok());
+        assert_eq!(session.state, State::Closed);
+        assert!(session.start_run(2).is_err());
+    }
+
+    #[test]
+    fn a_line_between_the_check_and_the_reply_is_detected() {
+        let (mut session, sender) = manual_session();
+        // the stray line is read as the reply; the real reply behind it exposes it
+        answer_later(sender, vec![r#"{"type":"ok"}"#, r#"{"type":"ok"}"#]);
+        let error = session.stop_run(0).unwrap_err().to_string();
+        assert!(error.contains("answers no request"), "{error}");
+        assert!(error.contains("after the 'stop' reply"), "{error}");
+        assert_eq!(session.state, State::Closed);
+        assert!(session.stop_run(1).is_err());
+    }
+
+    #[test]
+    fn start_does_not_wait_after_its_reply() {
+        let (mut session, sender) = manual_session();
+        // the drain is 2 s: a wait after `start` would show in the elapsed time
+        answer_later(sender, vec![r#"{"type":"ok"}"#, r#"{"type":"ok"}"#]);
+        let started = std::time::Instant::now();
+        session.start_run(0).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // the extra line is caught by the check before the next request
+        let error = session.stop_run(0).unwrap_err().to_string();
+        assert!(error.contains("answers no request"), "{error}");
+    }
+
+    #[test]
+    fn a_duplicate_reply_is_detected_right_after_the_reply() {
+        let (mut session, sender) = manual_session();
+        answer_later(
+            sender,
+            vec![
+                r#"{"type":"metrics","values":{}}"#,
+                r#"{"type":"metrics","values":{}}"#,
+            ],
+        );
+        let error = session.read_run(0).unwrap_err().to_string();
+        assert!(error.contains("after the 'read' reply"), "{error}");
+    }
+
+    #[test]
+    fn a_line_after_the_last_reply_fails_the_shutdown() {
+        let (mut session, sender) = manual_session();
+        answer_later(sender.clone(), vec![r#"{"type":"ok"}"#]);
+        session.stop_run(0).unwrap();
+        // arrives after the drain of the reply, before `shutdown`
+        sender.send(line(r#"{"type":"ok"}"#)).unwrap();
+        let error = session.close().unwrap_err().to_string();
+        assert!(error.contains("before 'shutdown'"), "{error}");
+        assert_eq!(session.state, State::Closed);
+    }
+
+    #[test]
+    fn a_mismatched_reply_type_fails() {
+        let (mut session, sender) = manual_session();
+        answer_later(sender, vec![r#"{"type":"metrics","values":{}}"#]);
+        let error = format!("{:#}", session.start_run(0).unwrap_err());
+        assert!(error.contains("expected a 'ok' reply"), "{error}");
+    }
+
+    #[test]
+    fn shutdown_does_not_hang_on_a_silent_or_noisy_plugin() {
+        let (mut session, sender) = manual_session();
+        // a full queue of noise: the session reports it and returns promptly
+        for _ in 0..REPLY_QUEUE {
+            sender.send(line("{}")).unwrap();
+        }
+        let started = std::time::Instant::now();
+        assert!(session.close().is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Specification: Evidence bundle (`--evidence`, `--verify-evidence`)
 
-**Issue:** [#375](https://github.com/BenchCommons/perfratio/issues/375)
+**Issue:** [#375](https://github.com/BenchCommons/perfratio/issues/375), atomic publication [#446](https://github.com/BenchCommons/perfratio/issues/446)
 **Status:** Shipped. Bundle format 1.0 (versioned separately from the JSON export `schemaVersion`).
 **Related:** #313 (`measurement-floor.md`), #314 (`environment-fingerprint.md`), #316 (`workload-validation.md`),
 #318 (`measurement-quality.md`), #240 (`output-schema-contract.md`).
@@ -21,7 +21,7 @@ unchanged.
 
 `--evidence` fails before the first benchmark if `DIR` is a file or a non-empty directory:
 a bundle is never overwritten or merged. The bundle is written once, after the last
-benchmark (also after Ctrl-C; `results.json` then has `"interrupted": true`).
+benchmark (also after Ctrl-C; `results.json` then has `"interrupted": true`). See 2.6 for how it is published.
 
 ### 2.1 Files
 
@@ -101,13 +101,21 @@ check a signature.
 The bundle is untrusted input. Every text in the report that comes from it (names, `format`,
 `format_version`) is printed with control characters escaped as `\u{..}`. Files are opened
 without following symlinks (`O_NOFOLLOW` on Unix), the type and size are checked on the open
-handle (opened with `O_NONBLOCK`, so a FIFO is rejected instead of blocking), and hashing reads in a stream, at most `bytes + 1` bytes per file. `--evidence` writes
-each file to a temporary file in the same directory (`create_new`, `O_NOFOLLOW` on Unix), syncs it and
-renames it to the final name, so a file is complete or absent and a symlink planted at the final
-name is replaced, never followed. A failed write removes its temporary file, but a crash or Ctrl-C can leave `.<name>.perfratio-tmp-<pid>` in the directory; `--verify-evidence` fails on it as a file the manifest does not list, so delete it before verifying. The bundle format and the JSON export
+handle (opened with `O_NONBLOCK`, so a FIFO is rejected instead of blocking), and hashing reads in a stream, at most `bytes + 1` bytes per file. Each file is written to a temporary file in the staging directory (2.6; `create_new`, `O_NOFOLLOW` on Unix), synced and renamed to its final name. The bundle format and the JSON export
 are unchanged.
 On Windows there is no `O_NOFOLLOW`: the symlink check is `symlink_metadata` followed by the
 open, so a symlink planted between the two calls is a TOCTOU window that is not closed.
+
+### 2.6 Atomic publication (#446)
+
+`DIR` is never written in place. `--evidence`:
+
+1. Before the first benchmark: `DIR` must be absent or an empty directory (not a symlink). An existing `DIR` is refused with a clear error when its canonical path is the working directory or an ancestor of it (`--evidence .`): the final rename would replace the inode of the working directory. On Unix an existing `DIR` is also refused when its `st_dev` differs from its parent's (a mountpoint cannot be replaced by a rename). Missing parents are created; a staging directory is created and removed as a probe. `DIR` itself is not created.
+2. After the last benchmark: creates `DIR.perfratio-staging-<pid>` beside `DIR` (`mkdir`, mode 0700 on Unix; it fails if the name exists, also for a planted symlink, and never removes what it did not create) and writes every file and the manifest there.
+3. Runs the check of `--verify-evidence` (2.4) on the staging directory. A problem is an error and nothing is published.
+4. Renames the staging directory to `DIR`. On Unix `rename` replaces an empty `DIR` atomically and fails if it has content (a bundle is never merged), so a `DIR` filled in the meantime is refused. On Windows rename does not replace a directory: the empty `DIR` is removed (`remove_dir`, which fails if it has content) right before the rename; this is not atomic, and in that short window `DIR` is absent.
+
+On any error the staging directory is removed (drop guard). On Ctrl-C the first press lets the run finish and the bundle is written as above; a second press exits at once, and the Ctrl-C handler removes the staging directory first. After a crash (SIGKILL, power loss) a `DIR.perfratio-staging-<pid>` directory can remain beside `DIR`, but never a partial `DIR`; delete it by hand. `DIR` keeps the mode 0700 of the staging directory also when it existed before (the mode of an empty `DIR` is not kept). `--verify-evidence` is unchanged.
 
 ## 3. Tests
 
@@ -120,3 +128,4 @@ Atomic write: no temporary file is left, a failed write cleans up, a planted sym
 Device names (`CON`, `nul`, `Aux.txt`, `COM1`, `LPT3`) are rejected in the manifest.
 Hardening tests: escape sequences in names, oversized manifest, symlink planted in place of a
 file and at write time, FIFO in place of a file (fails fast, no hang).
+Publication (#446): unit tests in `src/evidence.rs` (`prepare` creates nothing at `DIR`; success publishes a verified 0700 bundle and nothing else; an empty `DIR` is replaced and a non-empty one refused untouched; `prepare` refuses the working directory and its ancestors (also `.`/`..` spellings) and, on Linux, a mountpoint; a failure after the third file leaves neither `DIR` nor staging; a bundle that fails its verification is not published; a planted staging path is neither followed nor removed; Ctrl-C cleanup removes registered staging directories). `tests/evidence_tests.rs`: a symlink as `DIR` is refused, `--evidence .` and `--evidence ..` are refused before measuring and leave the directory in place, a refused publish leaves no staging directory, a successful run leaves only the bundle.
