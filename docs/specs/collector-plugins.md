@@ -82,6 +82,7 @@ speaks another version is rejected.
   The messages carry only the protocol version and the run number.
 - A plugin is stopped when perfratio ends (`shutdown`, then stdin is closed, then it is killed
   after 0.5 s).
+- Protocol check window: a line that arrives between the check for unsolicited output and the send of a request is read as the answer and shifts onto the next request. An extra line after the last answer, before `shutdown`, is not detected.
 
 ### JSON export (`schemaVersion` 1.44)
 Additive; files without the keys are unchanged and import as before.
