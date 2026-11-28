@@ -63,6 +63,27 @@ fn check_environments(
     Ok(())
 }
 
+/// `check_no_overlap` against every input and export option in the parsed arguments.
+fn check_verdict_overlap(matches: &clap::ArgMatches) -> anyhow::Result<()> {
+    let Some(verdict) = matches.get_one::<String>("verdict-json") else {
+        return Ok(());
+    };
+    let named = perfratio::verdict::INPUT_FLAGS
+        .iter()
+        .chain(perfratio::verdict::OUTPUT_FLAGS)
+        .flat_map(|&flag| {
+            matches
+                .try_get_many::<String>(flag)
+                .ok()
+                .flatten()
+                .into_iter()
+                .flatten()
+                .map(move |v| (flag, v.clone()))
+        })
+        .collect::<Vec<_>>();
+    perfratio::verdict::check_no_overlap(verdict, named)
+}
+
 fn run() -> Result<()> {
     perfratio::util::interrupt::install()?;
 
@@ -144,6 +165,7 @@ fn run() -> Result<()> {
             anyhow::bail!("'--raw-ratios' prints only ratios on stdout: it cannot be combined with an export to '-'");
         }
     }
+    check_verdict_overlap(&cli_arguments)?;
     let commands = Commands::from_cli_arguments(&cli_arguments)?;
     let export_manager = ExportManager::from_cli_arguments(
         &cli_arguments,
@@ -282,6 +304,10 @@ fn run() -> Result<()> {
     }
     let _collectors = CollectorGuard;
     perfratio::collector::init(&options.collector_plugins)?;
+
+    if let Some(path) = cli_arguments.get_one::<String>("verdict-json") {
+        perfratio::verdict::remove_stale(path)?;
+    }
 
     let mut scheduler = Scheduler::new(&commands, &options, &export_manager);
     scheduler.add_imported_results(imported_results);

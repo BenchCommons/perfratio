@@ -119,13 +119,37 @@ they are independent (a regression within a 10% budget is `regressed` with a pas
   assessment `inconclusive` (`no_samples`).
 - Several `--compare`d runs of one command name use the first match, as `--compare` does.
 
+## Path overlap (#450)
+The `--verdict-json` path must not be a file perfratio reads or writes in the same run. Right
+after the arguments are parsed, before anything is removed or measured, the run stops with an
+error naming both options when the path is the same file as the value of `--compare`,
+`--import-json`, `--budget-file`, `--parameter-file`, `--verify-evidence`, `--export`,
+`--export-json`, `--export-csv`, `--export-markdown`, `--export-orgmode`, `--export-asciidoc`,
+`--export-html`, the `--export-*-runs` options, `--export-diff-markdown` or `--evidence`.
+Without this check, the stale-file removal below deleted the baseline (`--compare base.json
+--verdict-json base.json` with a failing command), and the final write overwrote it.
+Identity: on Unix, the same device and inode, so symlinks and hard links count. Elsewhere, and
+for a path that doesn't exist yet, the same canonical path, or else the same normalized path
+(absolute, no `.` or `..`, parent directory resolved). `-` is stdout and never matches.
+
+## Stale file (#22 L6)
+Before measuring (after the arguments and the baseline are validated), perfratio removes an
+existing file at the `--verdict-json` path. If the run then fails or is interrupted, no file
+exists, so a consumer can't read the verdict of an earlier run as the current one. A regular file
+is removed; a symlink is unlinked itself and its target is never touched; a missing path is fine;
+a directory or special file is left alone. If the file can't be removed the run stops with an
+error before measuring. The final write is still atomic. A run that fails validation before this
+point leaves the old file, because nothing was measured. The document keeps `run_id` and
+`started_at` for consumers that want to check.
+
 ## Test plan (implemented)
+Overlap with `--compare`, `--import-json`, `--export-json`, `--export-markdown`, through a symlink and a symlinked directory, and a failing command that keeps the baseline.
 `tests/verdict_tests.rs` on `--compare` fixtures made with `--debug-mode`: unchanged, improved
 (change, interval, p-value), regressed, trade-off (faster, more memory), a failing budget
 (exit code 3, file still written, budgets per command), a passing gate, budgets of an added
 command, too few runs, a metric missing in the baseline (`--energy` only in the current run),
 `--noise-threshold`, `--equivalence-margin`, `--verdict-json` without `--compare`, first key, and
-validation against `docs/schema/verdict.schema.json` (strict copy).
+validation against `docs/schema/verdict.schema.json` (strict copy), an old file removed when the run fails, kept when validation fails, and a symlink unlinked with its target kept.
 
 ## MCP server: not implemented, needs a maintainer decision
 The issue proposes "an optional MCP server binary exposing run/compare/capabilities". The verdict

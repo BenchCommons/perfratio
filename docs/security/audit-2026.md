@@ -112,7 +112,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   redaction option changes the export contract: version it and note it in the spec.
 - State: open, **master**. Partly mitigated: `--power-meter` is redacted, and `--evidence`
   and `--meta` warn. Corrigido em parte em #426: warning added to the `--export-json` help
-  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` is kept because `--compare` matches on it. Recommendation 3 (table-driven `redact_power_meter`) is still open, with no issue.
+  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` is kept because `--compare` matches on it. Corrigido em #450 (recommendation 3): one `COMMAND_VALUE_OPTIONS` table drives both redaction paths.
 
 ### M4. Text from the benchmarked program is printed unescaped (region protocol, persistent mode)
 
@@ -249,7 +249,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: remove or truncate the target at start (after argument validation), add a
   run id and `started_at`, document that string fields are data and never instructions,
   and consider the file name only (as for the program name) in `baseline`.
-- State: **master**. Corrigido em parte em #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline_file` holds the file name and `--redact-command-line` reduces `baseline` to it. The stale file is not removed at start, and the text-field note is in `docs/specs/verdict-json.md`.
+- State: **master**. Corrigido em #444 (run id, `started_at`, `baseline_file`) e #450 (arquivo velho removido no início). Detalhe de #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline_file` holds the file name and `--redact-command-line` reduces `baseline` to it. The stale file is removed at start in #450, and the text-field note is in `docs/specs/verdict-json.md`.
 
 ### L7. Test hook `PERFRATIO_SYSTEM_CHECK_ROOT` is active in release builds
 
@@ -290,7 +290,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 
 ## Remaining after #444
 
-Checked against `master` at `bbc2186`: every item marked "corrigido" above was found in the
+Checked against `master` at `f057b5f`: every item marked "corrigido" above was found in the
 code. Only the items below are not fixed.
 
 | Item | Why it stays | Tracking |
@@ -300,8 +300,6 @@ code. Only the items below are not fixed.
 | Private vulnerability reporting; winget identifier | Repository settings, external | [#441](https://github.com/BenchCommons/perfratio/issues/441) |
 | Energy (RAPL) on bare metal | Hardware (CI covers time and memory only) | [#337](https://github.com/BenchCommons/perfratio/issues/337) |
 | L9 `PERFRATIO_RUN_DIR` | Accepted risk | none (accepted) |
-| M3 recommendation 3 (table-driven `redact_power_meter`) | Refactor only; recommendation 2 was fixed in #444 | no issue yet |
-| L6 removing the stale verdict file at start | Run id and `started_at` were added in #444 | no issue yet |
 
 ## Info
 
