@@ -22,6 +22,14 @@ pub enum BenchmarkIteration {
     NonBenchmarkRun,
     Warmup(u64),
     Benchmark(u64),
+    /// The `--prepare` or `--conclude` command of a run. It sees the same
+    /// `PERFRATIO_ITERATION` and per-run parameters as the command of that
+    /// run, but it is not measured: no collector, region, counter or
+    /// validation of its own, and no `--until`.
+    Hook {
+        index: u64,
+        warmup: bool,
+    },
 }
 
 impl BenchmarkIteration {
@@ -30,6 +38,48 @@ impl BenchmarkIteration {
             BenchmarkIteration::NonBenchmarkRun => None,
             BenchmarkIteration::Warmup(i) => Some(format!("warmup-{i}")),
             BenchmarkIteration::Benchmark(i) => Some(format!("{i}")),
+            BenchmarkIteration::Hook {
+                index,
+                warmup: true,
+            } => Some(format!("warmup-{index}")),
+            BenchmarkIteration::Hook {
+                index,
+                warmup: false,
+            } => Some(format!("{index}")),
+        }
+    }
+
+    /// The `--prepare`/`--conclude` iteration of this (measured) iteration
+    pub fn hook(self) -> BenchmarkIteration {
+        match self {
+            BenchmarkIteration::Warmup(index) => BenchmarkIteration::Hook {
+                index,
+                warmup: true,
+            },
+            BenchmarkIteration::Benchmark(index) => BenchmarkIteration::Hook {
+                index,
+                warmup: false,
+            },
+            other => other,
+        }
+    }
+
+    /// Human-readable position of the run, for messages
+    fn describe(self) -> String {
+        match self {
+            BenchmarkIteration::NonBenchmarkRun => "a non-benchmark run".to_string(),
+            BenchmarkIteration::Warmup(0) => "the first warmup run".to_string(),
+            BenchmarkIteration::Warmup(i) => format!("warmup iteration {i}"),
+            BenchmarkIteration::Benchmark(0) => "the first benchmark run".to_string(),
+            BenchmarkIteration::Benchmark(i) => format!("benchmark iteration {i}"),
+            BenchmarkIteration::Hook {
+                index,
+                warmup: true,
+            } => format!("the hook of warmup iteration {index}"),
+            BenchmarkIteration::Hook {
+                index,
+                warmup: false,
+            } => format!("the hook of benchmark iteration {index}"),
         }
     }
 }
@@ -158,7 +208,7 @@ fn run_command_and_measure_common(
     } = process;
     let validate_stdout = validation.is_some_and(|v| v.applies_to(iteration));
     let (until, capture_metrics) = match iteration {
-        BenchmarkIteration::NonBenchmarkRun => (None, false),
+        BenchmarkIteration::NonBenchmarkRun | BenchmarkIteration::Hook { .. } => (None, false),
         BenchmarkIteration::Warmup(_) | BenchmarkIteration::Benchmark(_) => {
             (until, !output_metrics.is_empty())
         }
@@ -386,13 +436,7 @@ fn run_command_and_measure_common(
         };
 
         if should_fail {
-            let when = match iteration {
-                BenchmarkIteration::NonBenchmarkRun => "a non-benchmark run".to_string(),
-                BenchmarkIteration::Warmup(0) => "the first warmup run".to_string(),
-                BenchmarkIteration::Warmup(i) => format!("warmup iteration {i}"),
-                BenchmarkIteration::Benchmark(0) => "the first benchmark run".to_string(),
-                BenchmarkIteration::Benchmark(i) => format!("benchmark iteration {i}"),
-            };
+            let when = iteration.describe();
             let cause = if result.until_matched == Some(false) {
                 "Command exited without matching '--until' pattern".to_string()
             } else {
@@ -445,13 +489,7 @@ fn run_command_and_measure_common(
                     CmdFailureAction::IgnoreAllFailures => false,
                     CmdFailureAction::IgnoreSpecificFailures(_) => true,
                 };
-                let when = match iteration {
-                    BenchmarkIteration::NonBenchmarkRun => "a non-benchmark run".to_string(),
-                    BenchmarkIteration::Warmup(0) => "the first warmup run".to_string(),
-                    BenchmarkIteration::Warmup(i) => format!("warmup iteration {i}"),
-                    BenchmarkIteration::Benchmark(0) => "the first benchmark run".to_string(),
-                    BenchmarkIteration::Benchmark(i) => format!("benchmark iteration {i}"),
-                };
+                let when = iteration.describe();
                 if should_fail {
                     bail!(
                         "Metric '{}' could not be extracted from output in {when}. Use the '-i'/'--ignore-failure' option if you want to ignore this.",
@@ -612,11 +650,7 @@ fn warn_failed_run_output(
 
     match SHOWN.fetch_add(1, Ordering::Relaxed) {
         shown if shown < MAX_FAILED_RUN_OUTPUTS => {
-            let run = match iteration {
-                BenchmarkIteration::Benchmark(i) => format!("benchmark iteration {i}"),
-                BenchmarkIteration::Warmup(i) => format!("warmup iteration {i}"),
-                BenchmarkIteration::NonBenchmarkRun => "a non-benchmark run".to_string(),
-            };
+            let run = iteration.describe();
             eprintln!(
                 "{} '{}' failed in {run} (ignored):\n{}",
                 crate::output::colors::yellow("Warning:"),
@@ -641,7 +675,9 @@ fn batch_size(command: &Command<'_>, options: &Options, iteration: BenchmarkIter
 fn batch_size_of(concurrency: usize, iteration: BenchmarkIteration) -> usize {
     match iteration {
         BenchmarkIteration::NonBenchmarkRun => 1,
-        BenchmarkIteration::Warmup(_) | BenchmarkIteration::Benchmark(_) => concurrency,
+        BenchmarkIteration::Warmup(_)
+        | BenchmarkIteration::Benchmark(_)
+        | BenchmarkIteration::Hook { .. } => concurrency,
     }
 }
 
@@ -1617,5 +1653,16 @@ mod batch_tests {
         assert_eq!(instances.len(), 5);
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 5);
         assert!(run_batch(3, || Err(anyhow!("boom"))).is_err());
+    }
+
+    #[test]
+    fn a_hook_keeps_the_iteration_value_of_its_run() {
+        let run = BenchmarkIteration::Benchmark(3);
+        assert_eq!(run.hook().to_env_var_value(), run.to_env_var_value());
+        let warmup = BenchmarkIteration::Warmup(2);
+        assert_eq!(warmup.hook().to_env_var_value(), warmup.to_env_var_value());
+        // setup and cleanup have no run
+        let none = BenchmarkIteration::NonBenchmarkRun;
+        assert_eq!(none.hook(), none);
     }
 }

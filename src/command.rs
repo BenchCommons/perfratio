@@ -69,6 +69,7 @@ impl<'a> PerRunParameters<'a> {
         let (index, warmup) = match *iteration {
             BenchmarkIteration::Benchmark(i) => (i, false),
             BenchmarkIteration::Warmup(i) => (i, true),
+            BenchmarkIteration::Hook { index, warmup } => (index, warmup),
             BenchmarkIteration::NonBenchmarkRun => return Vec::new(),
         };
         match self.mode {

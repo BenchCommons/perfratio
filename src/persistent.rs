@@ -503,7 +503,10 @@ impl Executor for PersistentExecutor<'_> {
         command_failure_action: Option<CmdFailureAction>,
         output_policy: &CommandOutputPolicy,
     ) -> Result<(TimingResult, ExitStatus)> {
-        if iteration == BenchmarkIteration::NonBenchmarkRun {
+        if matches!(
+            iteration,
+            BenchmarkIteration::NonBenchmarkRun | BenchmarkIteration::Hook { .. }
+        ) {
             return self.inner.run_command_and_measure(
                 command,
                 iteration,

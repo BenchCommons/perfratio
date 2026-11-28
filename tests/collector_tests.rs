@@ -67,6 +67,40 @@ fn plugin_metrics_are_exported_per_run_with_descriptors() {
 }
 
 #[test]
+fn prepare_and_conclude_are_not_bracketed_by_the_plugin() {
+    let plugin = example_collector();
+    let document = export(
+        &mut perfratio(),
+        &[
+            "--runs=4",
+            "--warmup=2",
+            "-N",
+            "--prepare",
+            "true",
+            "--conclude",
+            "true",
+            "--collector-plugin",
+            plugin.to_str().unwrap(),
+            "true",
+        ],
+    );
+    let result = &document["results"][0];
+    // the example plugin counts its `start` requests: one cycle per timed run
+    assert_eq!(
+        result["collector_metrics"]["example.runs"],
+        serde_json::json!([1.0, 2.0, 3.0, 4.0])
+    );
+    assert_eq!(
+        result["collector_metrics"]["example.elapsed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(result["times"].as_array().unwrap().len(), 4);
+}
+
+#[test]
 fn a_plugin_that_breaks_the_protocol_fails_the_benchmark() {
     let plugin = example_collector();
     for (mode, message) in [
