@@ -475,6 +475,90 @@ pub fn build_with(
     }
 }
 
+/// Options whose files perfratio reads: the verdict path must not be one of them.
+pub const INPUT_FLAGS: &[&str] = &[
+    "compare",
+    "import-json",
+    "budget-file",
+    "parameter-file",
+    "verify-evidence",
+];
+
+/// Options whose files perfratio writes: the verdict path must not be one of them either.
+pub const OUTPUT_FLAGS: &[&str] = &[
+    "export",
+    "export-asciidoc",
+    "export-asciidoc-runs",
+    "export-csv",
+    "export-diff-markdown",
+    "export-html",
+    "export-json",
+    "export-markdown",
+    "export-markdown-runs",
+    "export-orgmode",
+    "export-orgmode-runs",
+    "evidence",
+];
+
+/// A path made absolute and free of `.` and `..`, with symlinks resolved as far as the path
+/// exists: the whole path if it does, else its parent directory plus the file name.
+fn resolved(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    match (normalized.parent(), normalized.file_name()) {
+        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+            .map(|p| p.join(name))
+            .unwrap_or(normalized),
+        _ => normalized,
+    }
+}
+
+/// Whether two paths are the same file: the same device and inode on Unix (so hard links and
+/// symlinks count), the same canonical path elsewhere, and for a path that doesn't exist yet
+/// the same normalized path.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    resolved(a) == resolved(b)
+}
+
+/// Refuse a `--verdict-json` path that is also an input or an export of the same run, before
+/// anything is removed or measured: [`remove_stale`] would delete the baseline, and the final
+/// write would overwrite it. `"-"` (stdout) is not a file.
+pub fn check_no_overlap(
+    verdict: &str,
+    named: impl IntoIterator<Item = (&'static str, String)>,
+) -> anyhow::Result<()> {
+    let verdict_path = std::path::Path::new(verdict);
+    for (flag, other) in named {
+        if other != "-" && same_file(verdict_path, std::path::Path::new(&other)) {
+            anyhow::bail!(
+                "'--verdict-json {verdict}' is the same file as '--{flag} {other}'; \
+                 choose a different path for the verdict"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Remove the verdict file of an earlier run before measuring, so that a run that fails
 /// before writing its verdict doesn't leave the old one for a consumer to read (#22 L6).
 /// A regular file, or a symlink (the link itself is removed, never its target), is removed.
