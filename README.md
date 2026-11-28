@@ -214,7 +214,7 @@ The second binary `perfratio-mcp` is a Model Context Protocol server over stdio 
 
 `--export-json <FILE>` (or `-e results.json`) writes the summary statistics and every run's
 timings. perfratio owns this output, and consumers such as `tools-benchmark` read it.
-The current version is `"1.48"`. The `perfratio` key holds run metadata and `perfratio.measurements` says whether time, memory, energy and resource counters were measured, unavailable or not requested.
+The current version is `"1.49"`. The `perfratio` key holds run metadata and `perfratio.measurements` says whether time, memory, energy and resource counters were measured, unavailable or not requested.
 
 **Secrets.** The export records the commands and the full command line exactly as typed
 (`results[].command`, `perfratio.command_line`), plus an environment block, and `--evidence`

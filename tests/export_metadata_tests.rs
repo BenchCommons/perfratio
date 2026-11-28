@@ -166,7 +166,7 @@ fn json_starts_with_schema_version() {
     let text = std::fs::read_to_string(&path).unwrap();
     // `schemaVersion` must be the first key of the document
     assert!(
-        text.starts_with("{\n  \"schemaVersion\": \"1.48\","),
+        text.starts_with("{\n  \"schemaVersion\": \"1.49\","),
         "{text}"
     );
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -351,6 +351,9 @@ fn redact_command_line_is_opt_in_and_hides_secrets() {
     assert!(line.iter().any(|a| a == "api_key=[redacted]"));
     assert!(line.iter().any(|a| a == "sleep [redacted]"));
     assert!(line.iter().any(|a| a == "--runs=2"));
-    // the command itself is kept in the results: --compare matches on it
-    assert_eq!(json["results"][0]["command"], "sleep 0.1 0 0 1000 hunter2");
+    // the command of the results is redacted too (#445); --compare matches on the hash
+    assert_eq!(json["results"][0]["command"], "sleep [redacted]");
+    assert!(json["results"][0]["command_hash"].is_string());
+    // `perfratio.meta` is only redacted without `--no-redact-meta`, as before
+    assert!(!json["results"].to_string().contains("hunter2"));
 }

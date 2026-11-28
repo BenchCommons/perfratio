@@ -122,6 +122,8 @@ pub mod pmu_scaling;
 #[doc(hidden)]
 pub mod quality;
 #[doc(hidden)]
+pub mod redaction;
+#[doc(hidden)]
 pub mod region;
 /// Region-scoped CPU time, energy and counters.
 pub mod region_scope;

@@ -2722,6 +2722,8 @@ impl<'a> BenchmarkRunner<'a> {
 
         let mut result = BenchmarkResult {
             command: self.command.get_name(),
+            command_hash: None,
+            command_is_name: self.command.is_named(),
             command_with_unused_parameters: self.command.get_name_with_unused_parameters(),
             mean: t_mean,
             stddev: t_stddev,

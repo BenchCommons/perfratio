@@ -48,15 +48,17 @@ after `api`, `access`, `secret`, `private`, `ssh`, `auth` or `priv` (`api_key`, 
 A lone `key`, `cache_key`, `sort_key`, `monkey`, `keyboard` and `turkey` are not redacted.
 `--no-redact-meta` turns the redaction off. The type of `perfratio.meta` does not change (string
 to string), so the schema version stays the same.
-Values of other fields and `--label` are not redacted.
+Values of other fields are not redacted; `--label` and the commands are redacted by `--redact-command-line` (`command-line-redaction.md`).
 
 `perfratio.command_line` holds the arguments as typed, so a `--meta api_key=abc` is there in
 clear even though `perfratio.meta` redacts it. The opt-in `--redact-command-line` closes that:
 it applies this same key rule to the `--meta` arguments of `command_line`, also with
 `--no-redact-meta`, and replaces the other values that can carry a secret (the values of
 `--setup`, `--prepare`, `--conclude` and `--cleanup`, and the arguments of the benchmarked
-commands) by `[redacted]`. Types do not change and nothing changes without the option, so the
-schema version stays the same (`output-schema-contract.md`). `results[].command` is kept.
+commands) by `[redacted]`. Since #445 the option also covers `--label`, `--command-name`,
+`--shell`, `--collector-plugin`, `--parameter-*` and `results[].command` (which gets a
+`results[].command_hash` for `--compare`, `schemaVersion` 1.49). The full contract is
+`command-line-redaction.md`.
 
 ### 2.2 `perfratio.environment_fingerprint`
 
