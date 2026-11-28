@@ -38,14 +38,17 @@ All files sit directly in `DIR` (no subdirectories).
 | `command.json` | `argv` (`perfratio.command_line`: the arguments as given, the program reduced to its file name), `perfratio_version`, `started_at`, `labels`. |
 | `manifest.json` | See 2.2. Written last; it is the only file not listed in itself. |
 
-`--redact-command-line` redacts `command.json` `argv` (and `results.json`
-`perfratio.command_line`) as described in `environment-fingerprint.md` 2.1.
+`--redact-command-line` redacts `command.json` `argv` and `labels`, and in `results.json` the
+`perfratio.command_line`, `perfratio.labels`, `results[].command` (with a `command_hash`) and
+`results[].parameters`, as described in `command-line-redaction.md`; `validation.json` and
+`quality.json` take the redacted `command` from there.
 
 Privacy: the bundle has no host name, user name, environment variables or working directory,
-as for every export. The command line and the benchmarked commands are recorded exactly as
-typed, so a secret passed as an argument or inside a command string is in the bundle. Keep
-secrets out of benchmarked commands (read them from the environment of the command instead).
-`--label` values are recorded as given. The bundle takes `perfratio.meta` from the JSON export, so
+as for every export. Without `--redact-command-line` the command line and the benchmarked
+commands are recorded exactly as typed, so a secret passed as an argument or inside a command
+string is in the bundle: use the option, and keep secrets out of benchmarked commands (read them
+from the environment of the command instead). `--label` values are recorded as given unless the
+option is used. The bundle takes `perfratio.meta` from the JSON export, so
 `--meta` values are redacted the same way (a secret-looking key gives `"[redacted]"`, see
 `environment-fingerprint.md` 2.1) unless `--no-redact-meta` is given.
 

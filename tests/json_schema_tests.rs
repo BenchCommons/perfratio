@@ -73,6 +73,10 @@ fn export(args: &[&str]) -> Value {
 /// Flag combinations covering every optional part of the export. The mock executor
 /// understands `sleep <seconds> [user] [system] [memory]`.
 const CASES: &[(&str, &[&str])] = &[
+    (
+        "redacted command line",
+        &["--runs=3", "--redact-command-line", "sleep 0.1"],
+    ),
     ("default", &["--runs=3", "sleep 0.1"]),
     (
         "persistent mode",

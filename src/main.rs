@@ -336,11 +336,16 @@ fn run() -> Result<()> {
             on_unavailable,
         )
     });
-    export_manager.set_compare(
-        budget_report
-            .as_ref()
-            .and_then(|report| serde_json::to_value(report).ok()),
-    );
+    let compare_value = budget_report
+        .as_ref()
+        .and_then(|report| serde_json::to_value(report).ok());
+    let named: Vec<_> = scheduler
+        .results()
+        .iter()
+        .chain(baseline.iter().flat_map(|(_, b)| b.iter()))
+        .cloned()
+        .collect();
+    export_manager.set_compare(export_manager.redact_value(compare_value, &named));
     scheduler.final_export()?;
 
     if let (Some((baseline_path, _)), Some(comparison)) = (&baseline, &comparison) {
