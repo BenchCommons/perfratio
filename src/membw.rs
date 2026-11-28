@@ -85,7 +85,8 @@ pub struct ImcPmu {
 }
 
 /// Bit range of a `format/<term>` file such as `config:0-7`
-fn parse_format(text: &str) -> Option<(u32, u32)> {
+#[doc(hidden)]
+pub fn parse_format(text: &str) -> Option<(u32, u32)> {
     let range = text.trim().strip_prefix("config:")?;
     let (low, high) = match range.split_once('-') {
         Some((low, high)) => (low.parse().ok()?, high.parse().ok()?),

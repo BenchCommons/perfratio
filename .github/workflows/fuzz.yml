@@ -12,6 +12,9 @@ on:
       - "src/import.rs"
       - "src/command.rs"
       - "src/options.rs"
+      - "src/evidence.rs"
+      - "src/collector.rs"
+      - "src/membw.rs"
       - ".github/workflows/fuzz.yml"
 
 permissions:
@@ -35,6 +38,6 @@ jobs:
         run: cargo fuzz build
       - name: Run each target for 30 seconds
         run: |
-          for target in import_json command_splitter; do
+          for target in import_json command_splitter verify_evidence_manifest collector_replies numa_maps membw_format; do
             cargo fuzz run "$target" -- -max_total_time=30
           done

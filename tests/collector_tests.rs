@@ -75,6 +75,7 @@ fn a_plugin_that_breaks_the_protocol_fails_the_benchmark() {
         ("error", "sensor offline"),
         ("nan", "number or null"),
         ("exit_at_start", "closed its output"),
+        ("unsolicited", "answers no request"),
     ] {
         perfratio()
             .env("EXAMPLE_COLLECTOR_MODE", mode)

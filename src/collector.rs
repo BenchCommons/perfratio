@@ -255,7 +255,8 @@ fn check_reply_type(value: &Value, expected: &str) -> Result<()> {
 type Line = std::io::Result<Option<String>>;
 
 /// Reads one line of at most [`MAX_LINE`] bytes; `None` at end of stream.
-fn read_line_limited<R: BufRead>(reader: &mut R) -> Line {
+#[doc(hidden)]
+pub fn read_line_limited<R: BufRead>(reader: &mut R) -> Line {
     let mut buffer = Vec::new();
     let read = reader
         .take(MAX_LINE as u64 + 1)
@@ -345,7 +346,31 @@ impl Session {
         &self.metrics
     }
 
+    /// A line that is waiting before a request was sent answers no request: the protocol is
+    /// strict request and reply, so the session is ended instead of reading the replies out of
+    /// order.
+    fn reject_unsolicited(&mut self) -> Result<()> {
+        let text = match self.replies.try_recv() {
+            Err(_) => return Ok(()),
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => String::from("(end of output)"),
+            Ok(Err(e)) => format!("(unreadable: {e})"),
+        };
+        let shown: String = text.chars().take(80).collect();
+        let message = format!(
+            "the collector plugin {:?} sent a line that answers no request: {}",
+            self.path,
+            shown.escape_debug()
+        );
+        let _ = self.child.kill();
+        self.stdin = None;
+        bail!(message)
+    }
+
     fn send(&mut self, message: &Value) -> Result<()> {
+        if message["type"] != "hello" && message["type"] != "shutdown" {
+            self.reject_unsolicited()?;
+        }
         let stdin = self
             .stdin
             .as_mut()
@@ -515,6 +540,7 @@ pub fn finish_run(run: u64) -> Result<BTreeMap<String, f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     const HELLO: &str = r#"{"type":"hello","protocol":1,"name":"gpu","metrics":[
         {"id":"energy","unit":"J"},
@@ -545,6 +571,31 @@ mod tests {
         // queue + the line being sent; not the millions an unbounded channel would hold
         assert!(lines.load(Ordering::SeqCst) <= REPLY_QUEUE + 2);
         assert!(matches!(replies.recv(), Ok(Ok(Some(_)))));
+    }
+
+    #[test]
+    fn a_waiting_line_is_a_protocol_error_with_an_escaped_message() {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat");
+        let stdin = child.stdin.take();
+        let replies = spawn_reader(Cursor::new(b"{\"x\":\"\\u001b[31m\"}\n".to_vec()));
+        let mut session = Session {
+            path: PathBuf::from("./p"),
+            name: "p".into(),
+            metrics: Vec::new(),
+            child,
+            stdin,
+            replies,
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let error = session.start_run(0).unwrap_err().to_string();
+        assert!(error.contains("answers no request"), "{error}");
+        assert!(!error.contains('\u{1b}'), "{error:?}");
+        // the session is over
+        assert!(session.start_run(1).is_err());
     }
 
     #[test]
