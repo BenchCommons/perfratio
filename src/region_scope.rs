@@ -684,11 +684,24 @@ mod tests {
         assert!((filetime_seconds(0, 1) - 429.4967296).abs() < 1e-6);
     }
 
-    struct Counting(f64);
-    impl Source for Counting {
+    /// Counts its reads in a counter the test thread can watch.
+    struct Shared(Arc<std::sync::atomic::AtomicUsize>);
+    impl Source for Shared {
         fn read(&mut self) -> Option<Sample> {
-            self.0 += 1.0;
-            sample(self.0, 0.0, None, &[])
+            let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            sample(n as f64, 0.0, None, &[])
+        }
+    }
+
+    /// Wait until the watcher has read `wanted` times (no fixed sleep: CI machines are slow).
+    fn wait_for_reads(reads: &std::sync::atomic::AtomicUsize, wanted: usize) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while reads.load(Ordering::SeqCst) < wanted {
+            assert!(
+                Instant::now() < deadline,
+                "the watcher did not read in 30 s"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -696,19 +709,20 @@ mod tests {
     fn watcher_samples_each_marker_line_once() {
         let dir = std::env::temp_dir().join(format!("pf-scope-{}.log", std::process::id()));
         std::fs::write(&dir, "hello 1 test\n").unwrap();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let watcher = Watcher::spawn(
             dir.clone(),
-            Box::new(Counting(0.0)),
+            Box::new(Shared(Arc::clone(&reads))),
             Duration::from_micros(50),
         );
         let mut file = std::fs::OpenOptions::new().append(true).open(&dir).unwrap();
         // a line written in two pieces is read once, when complete
         write!(file, "start a 1\nstop").unwrap();
         file.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        wait_for_reads(&reads, 1);
         writeln!(file, " a 2").unwrap();
         file.flush().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        wait_for_reads(&reads, 2);
         let outcome = watcher.finish();
         let _ = std::fs::remove_file(&dir);
         assert_eq!(outcome.markers.len(), 2);

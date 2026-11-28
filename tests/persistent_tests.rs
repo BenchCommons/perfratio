@@ -183,6 +183,21 @@ done
     }
 
     #[test]
+    fn prepare_runs_every_time_and_does_not_restart_the_persistent_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = dir.path().join("starts");
+        let prepares = dir.path().join("prepares");
+        let command = script(dir.path(), GOOD_HELLO, GOOD_BODY);
+        let prepare = format!("echo p >> {}", prepares.display());
+        run(&command, &["--runs=12", "--prepare", &prepare], &starts).success();
+        assert_eq!(std::fs::read_to_string(&starts).unwrap().lines().count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&prepares).unwrap().lines().count(),
+            12
+        );
+    }
+
+    #[test]
     fn a_program_that_speaks_another_protocol_version_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let starts = dir.path().join("starts");
@@ -284,6 +299,44 @@ done
         }
         let _ = std::process::Command::new("kill").arg(&pid).status();
         panic!("the grandchild {pid} survived the persistent process");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn orphans_left_by_hooks_are_swept_when_the_persistent_process_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = dir.path().join("starts");
+        let pidfile = dir.path().join("orphans.pid");
+        let command = script(dir.path(), GOOD_HELLO, GOOD_BODY);
+        let prepare = format!(
+            "setsid sh -c 'echo $$ >> {0}; exec sleep 60' >/dev/null 2>&1 & while [ ! -s {0} ]; do sleep 0.05; done",
+            pidfile.display()
+        );
+        run(&command, &["--runs=3", "--prepare", &prepare], &starts).success();
+        let pids: Vec<String> = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(!pids.is_empty());
+        let alive = |pid: &str| {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            !stat.is_empty() && !stat.starts_with('Z')
+        };
+        for _ in 0..50 {
+            if pids.iter().all(|pid| !alive(pid)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        for pid in &pids {
+            let _ = std::process::Command::new("kill").arg(pid).status();
+        }
+        panic!("orphans {pids:?} survived the persistent process");
     }
 
     #[test]

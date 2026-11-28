@@ -157,7 +157,7 @@ fn execute(ctx: &RunContext<'_>, iteration: u64) -> Result<Outcome> {
             ctx.output_policy,
             ctx.options,
             prepare,
-            it,
+            it.hook(),
             "preparation",
             PREPARATION_ERROR,
         )?
@@ -177,7 +177,7 @@ fn execute(ctx: &RunContext<'_>, iteration: u64) -> Result<Outcome> {
             ctx.output_policy,
             ctx.options,
             conclude,
-            it,
+            it.hook(),
             "conclusion",
             CONCLUSION_ERROR,
         )?
