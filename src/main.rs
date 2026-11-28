@@ -299,7 +299,7 @@ fn run() -> Result<()> {
     struct CollectorGuard;
     impl Drop for CollectorGuard {
         fn drop(&mut self) {
-            perfratio::collector::shutdown();
+            let _ = perfratio::collector::shutdown();
         }
     }
     let _collectors = CollectorGuard;
@@ -396,6 +396,16 @@ fn run() -> Result<()> {
                 .with_context(|| format!("Could not write '{path}'"))?;
         }
     }
+    // A line after the last reply of a plugin (#448) is reported only now, so the results, the
+    // export and the verdict above are complete. It sets exit code 1, unless a gate below
+    // or an interrupt has a code of its own.
+    let collector_failed = match perfratio::collector::shutdown() {
+        Ok(()) => false,
+        Err(e) => {
+            eprintln!("{} {:#}", output::colors::red("Error:"), e);
+            true
+        }
+    };
     if let Some(report) = &budget_report {
         let failures = report.failures();
         if failures > 0 && !perfratio::util::interrupt::interrupted() {
@@ -433,6 +443,9 @@ fn run() -> Result<()> {
 
     if perfratio::util::interrupt::interrupted() {
         std::process::exit(130);
+    }
+    if collector_failed {
+        std::process::exit(1);
     }
 
     Ok(())
