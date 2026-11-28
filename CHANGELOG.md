@@ -6,11 +6,15 @@ Migrating from hyperfine: see [docs/MIGRATION.md](docs/MIGRATION.md). Measuring 
 
 ## 1.1.0 - 2026-11-28
 
-Generated from the 63 pull requests merged after v1.0.0 (#340 to #433). Pull requests that bump dependencies or GitHub Actions are listed under Internal. The JSON export goes from `schemaVersion` 1.15 to 1.48; every change is additive (MINOR), see [docs/specs/output-schema-contract.md](docs/specs/output-schema-contract.md).
+Generated from the 72 pull requests merged after v1.0.0 (#340 to #450). Pull requests that bump dependencies or GitHub Actions are listed under Internal. The JSON export goes from `schemaVersion` 1.15 to 1.48; every change is additive (MINOR), see [docs/specs/output-schema-contract.md](docs/specs/output-schema-contract.md).
 
 ### Behavior changes
 
 - `--meta`: the value of a key that names a secret is now exported as `"[redacted]"`. Keys are split into segments at `_`, `-`, `.` and camelCase; a segment `token`, `secret`, `password`, `passwd`, `passphrase`, `credential`, `credentials` or `apikey`, or `key` after `api`, `access`, `secret`, `private`, `ssh`, `auth` or `priv`, triggers it (`api_key`, `AccessKey`). A lone `key` or `cache_key` is kept. Use `--no-redact-meta` to export every value as given. The type of `perfratio.meta` does not change ([#433](https://github.com/BenchCommons/perfratio/pull/433), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
+- `--collector-plugin`: a line the plugin sends without a request is now a protocol error and ends the session. Before, it was queued and could shift replies out of step. A plugin that prints extra lines must stop doing so. The reply queue is bounded too ([#442](https://github.com/BenchCommons/perfratio/pull/442), [#436](https://github.com/BenchCommons/perfratio/pull/436); issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
+- `--verdict-json`: `verdictVersion` is now 1.1. The document gains `run_id`, `started_at` and `baseline_file`. `--redact-command-line` is opt-in: it redacts `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the evidence bundle, and reduces `baseline` to the file name. `results[].command` is kept because `--compare` matches on it. The JSON `schemaVersion` stays 1.48 ([#444](https://github.com/BenchCommons/perfratio/pull/444), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
+- `--verdict-json`: the old file is now removed before the measurement starts, so a failed or interrupted run no longer leaves a stale verdict. perfratio refuses a path equal to an input file or to an export file. Scripts that point `--verdict-json` at the same file as `--import-json`, `--compare` or an export option must use another path ([#450](https://github.com/BenchCommons/perfratio/pull/450), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
+- `--evidence`: files are written atomically (temporary file, then `rename`) and the bundle directory is created with mode 0700. Names that are Windows device names (`CON`, `NUL` and similar) are rejected on every platform ([#443](https://github.com/BenchCommons/perfratio/pull/443), [#436](https://github.com/BenchCommons/perfratio/pull/436); issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
 
 ### Features
 
@@ -50,6 +54,8 @@ Generated from the 63 pull requests merged after v1.0.0 (#340 to #433). Pull req
 - `--persistent` runs the command once and drives the runs through a versioned stdin/stdout protocol, with per-iteration times, warm-up detection and steady-state statistics; Rust and Python SDKs gain `serve`; region SDKs for JavaScript/TypeScript, Go, Java and Kotlin under `sdk/` ([#399](https://github.com/BenchCommons/perfratio/pull/399), issues [#370](https://github.com/BenchCommons/perfratio/issues/370), [#372](https://github.com/BenchCommons/perfratio/issues/372))
 - `--membw`: memory bandwidth (uncore IMC) and NUMA placement, Linux only ([#404](https://github.com/BenchCommons/perfratio/pull/404), issue [#378](https://github.com/BenchCommons/perfratio/issues/378))
 - `--thermal` and `--check-system` report the thermal pressure level on macOS ([#419](https://github.com/BenchCommons/perfratio/pull/419), issue [#412](https://github.com/BenchCommons/perfratio/issues/412))
+- `--counters` reads `cycles` on Windows with `QueryProcessCycleTime` ([#437](https://github.com/BenchCommons/perfratio/pull/437), issue [#411](https://github.com/BenchCommons/perfratio/issues/411))
+- `--thermal` reads the temperature on Windows from the thermal zone performance counter ([#438](https://github.com/BenchCommons/perfratio/pull/438), issue [#412](https://github.com/BenchCommons/perfratio/issues/412))
 
 ### Bug fixes
 
@@ -60,6 +66,11 @@ Generated from the 63 pull requests merged after v1.0.0 (#340 to #433). Pull req
 - `--persistent -i`: a failed iteration no longer enters the statistics as 0.0; a process group is killed when the program exits alone during shutdown (Unix); a Windows failure to read the priority class is a warning; roofline schema description fix ([#429](https://github.com/BenchCommons/perfratio/pull/429))
 - Security input limits for `--persistent`, Valgrind and `--membw` inputs ([#433](https://github.com/BenchCommons/perfratio/pull/433), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes for `--meta` redaction
 - `--import-json` rejects a mean or median outside [min, max] ([#431](https://github.com/BenchCommons/perfratio/pull/431), issue [#425](https://github.com/BenchCommons/perfratio/issues/425))
+- Close the remaining security audit items: evidence directory mode 0700, bounded collector reply queue, a note when `PERFRATIO_VALGRIND` is set ([#436](https://github.com/BenchCommons/perfratio/pull/436), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
+- Reject unsolicited collector plugin lines; add fuzz targets for `--verify-evidence`, collector replies, `numa_maps` and the `--membw` format ([#442](https://github.com/BenchCommons/perfratio/pull/442), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
+- Evidence bundle: atomic file writes and rejection of Windows device names ([#443](https://github.com/BenchCommons/perfratio/pull/443), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
+- Verdict run identity and `--redact-command-line` ([#444](https://github.com/BenchCommons/perfratio/pull/444), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
+- Remove the stale `--verdict-json` file at start, refuse an overlapping path, and drive command-line redaction from one table ([#450](https://github.com/BenchCommons/perfratio/pull/450), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
 
 ### Internal
 
@@ -67,6 +78,7 @@ Generated from the 63 pull requests merged after v1.0.0 (#340 to #433). Pull req
 - Remove every reference to the former working name joulex ([#390](https://github.com/BenchCommons/perfratio/pull/390))
 - Make timing-sensitive and sequential tests deterministic ([#407](https://github.com/BenchCommons/perfratio/pull/407), [#421](https://github.com/BenchCommons/perfratio/pull/421))
 - Per-version JSON schema archive with a compatibility check and a release asset; perf-stat parity harness and child-tree accounting checks ([#350](https://github.com/BenchCommons/perfratio/pull/350), [#352](https://github.com/BenchCommons/perfratio/pull/352); issues [#319](https://github.com/BenchCommons/perfratio/issues/319), [#312](https://github.com/BenchCommons/perfratio/issues/312))
+- Test that `--priority` is read back on Windows runners ([#435](https://github.com/BenchCommons/perfratio/pull/435), issue [#414](https://github.com/BenchCommons/perfratio/issues/414))
 - Bump cargo-deny-action from 2.1.2 to 2.1.3 ([#395](https://github.com/BenchCommons/perfratio/pull/395))
 - Documentation: distribution status, cross-language requirements status, platform parity matrix, security audit 2026, status after the November merges, three stale spec statements, platform parity matrix after the November merges ([#409](https://github.com/BenchCommons/perfratio/pull/409), [#410](https://github.com/BenchCommons/perfratio/pull/410), [#416](https://github.com/BenchCommons/perfratio/pull/416), [#417](https://github.com/BenchCommons/perfratio/pull/417), [#423](https://github.com/BenchCommons/perfratio/pull/423), [#430](https://github.com/BenchCommons/perfratio/pull/430), [#432](https://github.com/BenchCommons/perfratio/pull/432); issues [#93](https://github.com/BenchCommons/perfratio/issues/93), [#240](https://github.com/BenchCommons/perfratio/issues/240), [#291](https://github.com/BenchCommons/perfratio/issues/291), [#22](https://github.com/BenchCommons/perfratio/issues/22), [#424](https://github.com/BenchCommons/perfratio/issues/424))
 
