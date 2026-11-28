@@ -31,3 +31,31 @@ path = "fuzz_targets/command_splitter.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "verify_evidence_manifest"
+path = "fuzz_targets/verify_evidence_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "collector_replies"
+path = "fuzz_targets/collector_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "numa_maps"
+path = "fuzz_targets/numa_maps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "membw_format"
+path = "fuzz_targets/membw_format.rs"
+test = false
+doc = false
+bench = false
