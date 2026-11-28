@@ -21,6 +21,15 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 fn main() {
+    // `collector_plugin signal`: used as `--cleanup` by the tests. Creates the file named by
+    // `EXAMPLE_COLLECTOR_LATE_AFTER`, then stays busy for 0.3 s, on every platform.
+    if std::env::args().nth(1).as_deref() == Some("signal") {
+        if let Some(path) = std::env::var_os("EXAMPLE_COLLECTOR_LATE_AFTER") {
+            let _ = std::fs::write(path, b"");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        return;
+    }
     let mode = std::env::var("EXAMPLE_COLLECTOR_MODE").unwrap_or_default();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();

@@ -139,8 +139,8 @@ fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
         .assert()
         .success();
     // One run: the late line follows the only `read`. `--cleanup` signals the plugin and keeps
-    // perfratio busy after it, so the line arrives between the last reply and `shutdown`. The budget passes, so the
-    // compare section is exported and the exit code comes from the plugin alone.
+    // perfratio busy after it, so the line arrives between the last reply and `shutdown`. The
+    // budget passes, so the compare section is exported and the exit code comes from the plugin alone.
     perfratio()
         .env("EXAMPLE_COLLECTOR_MODE", "late_line")
         .env("EXAMPLE_COLLECTOR_LATE_AFTER", &signal)
@@ -148,7 +148,7 @@ fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
         .arg(&plugin)
         .args([
             "--cleanup",
-            &format!("sh -c \"touch {}; sleep 0.3\"", signal.display()),
+            &format!("'{}' signal", plugin.display()),
             "--fail-if-regressed=1000%",
             "--compare",
         ])
