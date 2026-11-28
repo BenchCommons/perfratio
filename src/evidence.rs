@@ -233,13 +233,31 @@ pub fn write(dir: &Path, results_json: &[u8]) -> Result<()> {
         .with_context(|| format!("Could not write '{}'", dir.join(MANIFEST).display()))
 }
 
-/// Create `path` (it must not exist, and a symlink in its place is never followed) and write
-/// `content` to it
+/// Write `content` to `path` atomically: into a temporary file in the same directory
+/// (`create_new`, never following a symlink), then `rename` it to the final name. A symlink
+/// planted at `path` is replaced, not followed, and a failed write leaves no partial file.
 fn write_new(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    nofollow(&mut options);
-    options.open(path)?.write_all(content)
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("invalid file name"))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(".perfratio-tmp-{}", std::process::id()));
+    let tmp_path = path.with_file_name(tmp_name);
+
+    let write_tmp = || -> std::io::Result<()> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        nofollow(&mut options);
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, path)
+    };
+    write_tmp().inspect_err(|_| {
+        let _ = fs::remove_file(&tmp_path);
+    })
 }
 
 #[cfg(unix)]
@@ -301,6 +319,19 @@ fn is_plain_name(name: &str) -> bool {
         && !name.contains(['/', '\\', ':'])
         && !name.chars().any(char::is_control)
         && name != MANIFEST
+        && !is_windows_device_name(name)
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension,
+/// in any case. Windows treats them as devices, and bundles are portable.
+fn is_windows_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    // Windows also ignores trailing spaces in the stem ("NUL .txt")
+    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 fn read_manifest(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -498,6 +529,9 @@ mod tests {
     #[test]
     fn plain_names_only() {
         assert!(is_plain_name("results.json"));
+        for ok in ["COM0", "COM10", "LPT", "console.txt", "xcon", "a.con"] {
+            assert!(is_plain_name(ok), "{ok}");
+        }
         for bad in [
             "",
             "..",
@@ -509,6 +543,14 @@ mod tests {
             "a\nb",
             "a\u{9b}b",
             MANIFEST,
+            "CON",
+            "nul",
+            "Aux.txt",
+            "prn.tar.gz",
+            "COM1",
+            "com9.json",
+            "LPT3",
+            "NUL .txt",
         ] {
             assert!(!is_plain_name(bad), "{bad}");
         }
