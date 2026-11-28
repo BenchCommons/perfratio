@@ -5,7 +5,8 @@
 //! A real collector would read a sensor in the same places.
 //!
 //! The variable `EXAMPLE_COLLECTOR_MODE` makes it misbehave, so that the tests can check how
-//! perfratio reacts: `bad_hello`, `undeclared`, `error`, `exit_at_start`, `nan`, `unsolicited`.
+//! perfratio reacts: `bad_hello`, `undeclared`, `error`, `exit_at_start`, `nan`, `unsolicited`,
+//! `unsolicited_read` (a second line after the `read` reply).
 //!
 //! ```text
 //! cargo build --example collector_plugin
@@ -66,7 +67,13 @@ fn main() {
                 json!({"type": "metrics", "values": {"elapsed": "NaN"}})
             }
             Some("read") => {
-                json!({"type": "metrics", "values": {"elapsed": elapsed, "runs": runs}})
+                let reply =
+                    json!({"type": "metrics", "values": {"elapsed": elapsed, "runs": runs}});
+                if mode == "unsolicited_read" {
+                    // a second line, sent with the reply
+                    let _ = writeln!(stdout, "{reply}");
+                }
+                reply
             }
             Some("shutdown") => return,
             _ => json!({"type": "error", "message": "unknown request"}),

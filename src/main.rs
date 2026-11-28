@@ -299,7 +299,7 @@ fn run() -> Result<()> {
     struct CollectorGuard;
     impl Drop for CollectorGuard {
         fn drop(&mut self) {
-            perfratio::collector::shutdown();
+            let _ = perfratio::collector::shutdown();
         }
     }
     let _collectors = CollectorGuard;
@@ -312,6 +312,8 @@ fn run() -> Result<()> {
     let mut scheduler = Scheduler::new(&commands, &options, &export_manager);
     scheduler.add_imported_results(imported_results);
     scheduler.run_benchmarks()?;
+    // An unsolicited line after the last reply fails the run (#448)
+    perfratio::collector::shutdown()?;
     scheduler.print_relative_speed_comparison();
     scheduler.print_paired_analysis();
     scheduler.print_below_floor_warning();

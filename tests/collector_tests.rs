@@ -76,6 +76,7 @@ fn a_plugin_that_breaks_the_protocol_fails_the_benchmark() {
         ("nan", "number or null"),
         ("exit_at_start", "closed its output"),
         ("unsolicited", "answers no request"),
+        ("unsolicited_read", "after the 'read' reply"),
     ] {
         perfratio()
             .env("EXAMPLE_COLLECTOR_MODE", mode)
