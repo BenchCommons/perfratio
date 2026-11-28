@@ -6,13 +6,14 @@ Migrating from hyperfine: see [docs/MIGRATION.md](docs/MIGRATION.md). Measuring 
 
 ## 1.1.0 - 2026-11-28
 
-Generated from the 71 pull requests merged after v1.0.0 (#340 to #444). Pull requests that bump dependencies or GitHub Actions are listed under Internal. The JSON export goes from `schemaVersion` 1.15 to 1.48; every change is additive (MINOR), see [docs/specs/output-schema-contract.md](docs/specs/output-schema-contract.md).
+Generated from the 72 pull requests merged after v1.0.0 (#340 to #450). Pull requests that bump dependencies or GitHub Actions are listed under Internal. The JSON export goes from `schemaVersion` 1.15 to 1.48; every change is additive (MINOR), see [docs/specs/output-schema-contract.md](docs/specs/output-schema-contract.md).
 
 ### Behavior changes
 
 - `--meta`: the value of a key that names a secret is now exported as `"[redacted]"`. Keys are split into segments at `_`, `-`, `.` and camelCase; a segment `token`, `secret`, `password`, `passwd`, `passphrase`, `credential`, `credentials` or `apikey`, or `key` after `api`, `access`, `secret`, `private`, `ssh`, `auth` or `priv`, triggers it (`api_key`, `AccessKey`). A lone `key` or `cache_key` is kept. Use `--no-redact-meta` to export every value as given. The type of `perfratio.meta` does not change ([#433](https://github.com/BenchCommons/perfratio/pull/433), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
 - `--collector-plugin`: a line the plugin sends without a request is now a protocol error and ends the session. Before, it was queued and could shift replies out of step. A plugin that prints extra lines must stop doing so. The reply queue is bounded too ([#442](https://github.com/BenchCommons/perfratio/pull/442), [#436](https://github.com/BenchCommons/perfratio/pull/436); issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
 - `--verdict-json`: `verdictVersion` is now 1.1. The document gains `run_id`, `started_at` and `baseline_file`. `--redact-command-line` is opt-in: it redacts `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the evidence bundle, and reduces `baseline` to the file name. `results[].command` is kept because `--compare` matches on it. The JSON `schemaVersion` stays 1.48 ([#444](https://github.com/BenchCommons/perfratio/pull/444), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
+- `--verdict-json`: the old file is now removed before the measurement starts, so a failed or interrupted run no longer leaves a stale verdict. perfratio refuses a path equal to an input file or to an export file. Scripts that point `--verdict-json` at the same file as `--import-json`, `--compare` or an export option must use another path ([#450](https://github.com/BenchCommons/perfratio/pull/450), issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
 - `--evidence`: files are written atomically (temporary file, then `rename`) and the bundle directory is created with mode 0700. Names that are Windows device names (`CON`, `NUL` and similar) are rejected on every platform ([#443](https://github.com/BenchCommons/perfratio/pull/443), [#436](https://github.com/BenchCommons/perfratio/pull/436); issue [#22](https://github.com/BenchCommons/perfratio/issues/22))
 
 ### Features
@@ -69,6 +70,7 @@ Generated from the 71 pull requests merged after v1.0.0 (#340 to #444). Pull req
 - Reject unsolicited collector plugin lines; add fuzz targets for `--verify-evidence`, collector replies, `numa_maps` and the `--membw` format ([#442](https://github.com/BenchCommons/perfratio/pull/442), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
 - Evidence bundle: atomic file writes and rejection of Windows device names ([#443](https://github.com/BenchCommons/perfratio/pull/443), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
 - Verdict run identity and `--redact-command-line` ([#444](https://github.com/BenchCommons/perfratio/pull/444), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
+- Remove the stale `--verdict-json` file at start, refuse an overlapping path, and drive command-line redaction from one table ([#450](https://github.com/BenchCommons/perfratio/pull/450), issue [#22](https://github.com/BenchCommons/perfratio/issues/22)); see Behavior changes
 
 ### Internal
 
