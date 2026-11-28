@@ -130,22 +130,27 @@ fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
     let base = dir.path().join("base.json");
     let export_path = dir.path().join("out.json");
     let verdict = dir.path().join("verdict.json");
+    let signal = dir.path().join("cleanup-started");
+    // Windows splits the command line with double quotes, other platforms like a POSIX shell
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     perfratio()
-        .args(["--debug-mode", "--runs=1", "-n", "app", "sleep 0.01"])
+        // the simulated baseline takes 1 s, so a slow host cannot push the real run over the budget
+        .args(["--debug-mode", "--runs=1", "-n", "app", "sleep 1"])
         .arg("--export-json")
         .arg(&base)
         .assert()
         .success();
-    // One run: the late line follows the only `read`. `--cleanup` keeps perfratio busy after
-    // it, so the line arrives between the last reply and `shutdown`. The budget passes, so the
-    // compare section is exported and the exit code comes from the plugin alone.
+    // One run: the late line follows the only `read`. `--cleanup` signals the plugin and keeps
+    // perfratio busy after it, so the line arrives between the last reply and `shutdown`. The
+    // budget passes, so the compare section is exported and the exit code comes from the plugin alone.
     perfratio()
         .env("EXAMPLE_COLLECTOR_MODE", "late_line")
+        .env("EXAMPLE_COLLECTOR_LATE_AFTER", &signal)
         .args(["-N", "--runs=1", "-n", "app", "--collector-plugin"])
         .arg(&plugin)
         .args([
             "--cleanup",
-            "sleep 0.3",
+            &format!("{q}{}{q} signal", plugin.display(), q = quote),
             "--fail-if-regressed=1000%",
             "--compare",
         ])
