@@ -8,6 +8,8 @@ pub fn install() -> anyhow::Result<()> {
         if PRESSES.fetch_add(1, Ordering::SeqCst) >= 1 {
             // Second Ctrl-C: kill the runs in flight and give up immediately
             crate::timer::tree::kill_all();
+            // no destructor runs on exit: drop a half-written evidence staging directory
+            crate::evidence::cleanup_staging();
             std::process::exit(130);
         }
         // The measured commands run in process groups (Job Objects on
