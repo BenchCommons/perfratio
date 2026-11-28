@@ -131,6 +131,8 @@ fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
     let export_path = dir.path().join("out.json");
     let verdict = dir.path().join("verdict.json");
     let signal = dir.path().join("cleanup-started");
+    // Windows splits the command line with double quotes, other platforms like a POSIX shell
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     perfratio()
         // the simulated baseline takes 1 s, so a slow host cannot push the real run over the budget
         .args(["--debug-mode", "--runs=1", "-n", "app", "sleep 1"])
@@ -148,7 +150,7 @@ fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
         .arg(&plugin)
         .args([
             "--cleanup",
-            &format!("'{}' signal", plugin.display()),
+            &format!("{q}{}{q} signal", plugin.display(), q = quote),
             "--fail-if-regressed=1000%",
             "--compare",
         ])
