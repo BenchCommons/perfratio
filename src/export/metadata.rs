@@ -573,100 +573,135 @@ fn redact_power_meter(args: &mut [String]) {
     }
 }
 
-/// Whether `name` can be the name of a shell variable assignment (`NAME=value`)
-#[cfg(feature = "cli")]
-fn is_assignment_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// Replace what may carry a secret in an exported command line by
-/// [`crate::environment::REDACTED`] (`--redact-command-line`, #22 M3):
+/// [`crate::environment::REDACTED`] (`--redact-command-line`, #22 M3, #445). The rules per
+/// option are in `docs/specs/command-line-redaction.md`:
 /// - the value of `--setup`, `--prepare`, `--conclude` and `--cleanup`;
-/// - the value of a `--meta KEY=VALUE` whose key names a secret
+/// - the value of a `--meta` or `--label` `KEY=VALUE` whose key names a secret
 ///   ([`crate::environment::is_secret_key`]), also with `--no-redact-meta`;
-/// - every argument of a benchmarked command: only its program word is kept
-///   (`curl -H "Authorization: ..."` becomes `curl [redacted]`).
+/// - `--command-name`: a `KEY=VALUE` word with a secret key;
+/// - `--parameter-list`/`--parameter-sample`: the values of a parameter with a secret name;
+///   `--parameter-file`: the file name only;
+/// - `--shell`: the file name of the executable; `--collector-plugin`: the file name;
+/// - every argument of a benchmarked command (and of `--reference`): only its program word is
+///   kept (`curl -H "Authorization: ..."` becomes `curl [redacted]`).
 ///
 /// `command` is the clap definition, which tells options that take a value from flags and from
 /// the benchmarked commands. The number of elements does not change.
 #[cfg(feature = "cli")]
 pub(crate) fn redact_command_line(args: Vec<String>, command: &clap::Command) -> Vec<String> {
     use crate::environment::{is_secret_key, REDACTED};
-    let takes_value = |arg: &clap::Arg| {
-        arg.get_num_args()
-            .map_or(arg.get_action().takes_values(), |n| n.min_values() > 0)
+    use crate::redaction::{command_text, file_name, name_text, shell_text};
+
+    /// An option waiting for more values in the next arguments
+    struct Pending {
+        id: String,
+        /// Values still expected
+        remaining: usize,
+        /// The value is optional (`--command-name`): an option-like argument ends it
+        optional: bool,
+        /// Values seen so far (the first one is the parameter name of `--parameter-list`)
+        seen: Vec<String>,
+    }
+    struct Found {
+        id: String,
+        min: usize,
+        max: usize,
+    }
+    let describe = |arg: &clap::Arg| {
+        let (min, max) = arg.get_num_args().map_or_else(
+            || {
+                if arg.get_action().takes_values() {
+                    (1, 1)
+                } else {
+                    (0, 0)
+                }
+            },
+            |n| (n.min_values(), n.max_values()),
+        );
+        Found {
+            id: arg.get_id().as_str().to_string(),
+            min,
+            max,
+        }
     };
     let find_long = |name: &str| {
         command
             .get_arguments()
             .find(|a| a.get_long() == Some(name))
-            .map(|a| (a.get_id().as_str().to_string(), takes_value(a)))
+            .map(describe)
     };
     let find_short = |c: char| {
         command
             .get_arguments()
             .find(|a| a.get_short() == Some(c))
-            .map(|a| (a.get_id().as_str().to_string(), takes_value(a)))
+            .map(describe)
     };
-    let redact_value = |id: &str, value: &str| -> String {
+    let redact_value = |id: &str, seen: &[String], value: &str| -> String {
         if COMMAND_VALUE_OPTIONS
             .iter()
             .any(|(long, _, opt_in)| *opt_in && *long == id)
         {
-            REDACTED.to_string()
-        } else if id == "meta" {
-            match value.split_once('=') {
+            return REDACTED.to_string();
+        }
+        match id {
+            "meta" | "label" => match value.split_once('=') {
                 Some((key, _)) if is_secret_key(key) => format!("{key}={REDACTED}"),
                 _ => value.to_string(),
+            },
+            "command-name" => name_text(value),
+            "reference" => command_text(value),
+            "shell" => shell_text(value),
+            "collector-plugin" => file_name(value),
+            "parameter-list" | "parameter-sample"
+                if seen.first().is_some_and(|n| is_secret_key(n)) =>
+            {
+                REDACTED.to_string()
             }
-        } else {
-            value.to_string()
+            "parameter-file" if !seen.is_empty() => file_name(value),
+            _ => value.to_string(),
         }
     };
-    let redact_positional = |value: &str| -> String {
-        // A lone `-` reads the commands from stdin. Leading `NAME=value` words (environment
-        // assignments, `TOKEN=x curl url`) are redacted; the first word without `=` is kept.
-        let mut words = value.split_whitespace();
-        let mut kept = Vec::new();
-        let mut redacted = false;
-        for word in words.by_ref() {
-            match word.split_once('=') {
-                Some((name, _)) if is_assignment_name(name) => {
-                    kept.push(format!("{name}={REDACTED}"));
-                    redacted = true;
-                }
-                _ => {
-                    kept.push(word.to_string());
-                    break;
-                }
-            }
-        }
-        if words.next().is_some() {
-            kept.push(REDACTED.to_string());
-            redacted = true;
-        }
-        if redacted {
-            kept.join(" ")
+    // What follows an option name: the attached value, if any, and what is still expected
+    let start = |found: Found, attached: Option<&str>| -> (Option<String>, Option<Pending>) {
+        let optional = found.min == 0;
+        let expected = if optional {
+            found.max.min(1)
         } else {
-            value.to_string()
-        }
+            found.min
+        };
+        let mut pending = Pending {
+            id: found.id,
+            remaining: expected,
+            optional,
+            seen: Vec::new(),
+        };
+        let shown = attached.map(|value| {
+            let shown = redact_value(&pending.id, &pending.seen, value);
+            pending.seen.push(value.to_string());
+            pending.remaining = pending.remaining.saturating_sub(1);
+            shown
+        });
+        (shown, (pending.remaining > 0).then_some(pending))
     };
 
     let mut out = Vec::with_capacity(args.len());
     let mut args = args.into_iter();
     out.extend(args.next()); // the program
     let mut only_positionals = false;
-    // Id of an option waiting for its value in the next argument
-    let mut pending: Option<String> = None;
+    let mut pending: Option<Pending> = None;
     for arg in args {
-        if let Some(id) = pending.take() {
-            out.push(redact_value(&id, &arg));
-        } else if only_positionals {
-            out.push(redact_positional(&arg));
+        if let Some(mut p) = pending.take() {
+            if !(p.optional && arg.len() > 1 && arg.starts_with('-')) {
+                out.push(redact_value(&p.id, &p.seen, &arg));
+                p.seen.push(arg);
+                p.remaining -= 1;
+                pending = (p.remaining > 0).then_some(p);
+                continue;
+            }
+        }
+        if only_positionals {
+            out.push(command_text(&arg));
         } else if arg == "--" {
             only_positionals = true;
             out.push(arg);
@@ -675,32 +710,31 @@ pub(crate) fn redact_command_line(args: Vec<String>, command: &clap::Command) ->
                 Some((name, value)) => (name, Some(value)),
                 None => (long, None),
             };
-            match (find_long(name), attached) {
-                (Some((id, _)), Some(value)) => {
-                    out.push(format!("--{name}={}", redact_value(&id, value)))
+            match find_long(name).filter(|f| f.max > 0) {
+                Some(found) => {
+                    let (shown, next) = start(found, attached);
+                    pending = next;
+                    out.push(match shown {
+                        Some(value) => format!("--{name}={value}"),
+                        None => arg,
+                    });
                 }
-                (Some((id, true)), None) => {
-                    pending = Some(id);
-                    out.push(arg);
-                }
-                _ => out.push(arg),
+                None => out.push(arg),
             }
         } else if arg.len() > 1 && arg.starts_with('-') {
             // One or more short flags; the first one that takes a value ends the cluster
             let mut kept = String::from("-");
             for (index, c) in arg.char_indices().skip(1) {
                 kept.push(c);
-                match find_short(c) {
-                    Some((id, true)) => {
+                match find_short(c).filter(|f| f.max > 0) {
+                    Some(found) => {
                         let rest = &arg[index + c.len_utf8()..];
-                        if rest.is_empty() {
-                            pending = Some(id);
-                        } else {
-                            kept.push_str(&redact_value(&id, rest));
-                        }
+                        let (shown, next) = start(found, (!rest.is_empty()).then_some(rest));
+                        pending = next;
+                        kept.extend(shown);
                         break;
                     }
-                    Some(_) => {}
+                    None if find_short(c).is_some() => {}
                     None => {
                         kept.push_str(&arg[index + c.len_utf8()..]);
                         break;
@@ -709,7 +743,7 @@ pub(crate) fn redact_command_line(args: Vec<String>, command: &clap::Command) ->
             }
             out.push(kept);
         } else {
-            out.push(redact_positional(&arg));
+            out.push(command_text(&arg));
         }
     }
     out
@@ -926,6 +960,88 @@ mod tests {
                 "cache_key=k",
                 "true"
             ]
+        );
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn redact_command_line_covers_labels_names_shell_plugins_and_parameters() {
+        assert_eq!(
+            redacted(&[
+                "perfratio",
+                "--label",
+                "api_token=abc",
+                "--label=env=ci",
+                "-n",
+                "load api_key=abc",
+                "--command-name=fast path",
+                "-S",
+                "/usr/bin/bash --norc",
+                "--shell=none",
+                "--collector-plugin",
+                "/home/me/bin/plugin",
+                "-L",
+                "token",
+                "a,b",
+                "-L",
+                "size",
+                "1,2",
+                "--parameter-sample",
+                "password",
+                "x,y",
+                "-F",
+                "url",
+                "/home/me/urls.txt",
+                "-P",
+                "n",
+                "1",
+                "3",
+                "--runs",
+                "5",
+                "curl {token} {size}",
+            ]),
+            vec![
+                "perfratio",
+                "--label",
+                "api_token=[redacted]",
+                "--label=env=ci",
+                "-n",
+                "load api_key=[redacted]",
+                "--command-name=fast path",
+                "-S",
+                "bash [redacted]",
+                "--shell=none",
+                "--collector-plugin",
+                "plugin",
+                "-L",
+                "token",
+                "[redacted]",
+                "-L",
+                "size",
+                "1,2",
+                "--parameter-sample",
+                "password",
+                "[redacted]",
+                "-F",
+                "url",
+                "urls.txt",
+                "-P",
+                "n",
+                "1",
+                "3",
+                "--runs",
+                "5",
+                "curl [redacted]",
+            ]
+        );
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn an_optional_value_does_not_swallow_the_next_option() {
+        assert_eq!(
+            redacted(&["perfratio", "-n", "--runs=3", "sleep 1"]),
+            vec!["perfratio", "-n", "--runs=3", "sleep [redacted]"]
         );
     }
 

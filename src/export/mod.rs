@@ -126,6 +126,9 @@ pub struct ExportManager {
     delta_table: bool,
     /// `--pareto`, `--constraint`, `--objective`
     pareto: Option<ParetoConfig>,
+    /// `--redact-command-line`: the commands of the results are redacted in every export
+    /// (`docs/specs/command-line-redaction.md`)
+    redact: bool,
 }
 
 impl ExportManager {
@@ -182,6 +185,17 @@ impl ExportManager {
         } else {
             None
         };
+        let redact = matches
+            .try_get_one::<bool>("redact-command-line")
+            .ok()
+            .flatten()
+            .copied()
+            .unwrap_or(false);
+        let labels = if redact {
+            crate::redaction::labels(&labels)
+        } else {
+            labels
+        };
         let mut metadata = ExportMetadata::new(
             labels,
             Measurements::new(energy, matches.get_flag("resource-usage"))
@@ -190,13 +204,7 @@ impl ExportManager {
                 .with_region(region)
                 .with_membw(crate::membw::enabled(), membw_blocked),
         );
-        if matches
-            .try_get_one::<bool>("redact-command-line")
-            .ok()
-            .flatten()
-            .copied()
-            .unwrap_or(false)
-        {
+        if redact {
             metadata.command_line = metadata::redact_command_line(
                 std::mem::take(&mut metadata.command_line),
                 &crate::cli::build_command(),
@@ -293,6 +301,7 @@ impl ExportManager {
                     == Some(&true),
             )
             .map_err(|e| anyhow::anyhow!("Invalid Pareto option: {e}"))?,
+            redact,
         };
 
         if let Some(dir) = matches.try_get_one::<String>("evidence").ok().flatten() {
@@ -395,6 +404,7 @@ impl ExportManager {
     /// writes to them accumulate instead of replacing each other.
     /// Hand the result of `--optimize` to the exporters that include it.
     pub fn set_optimize(&self, value: Option<serde_json::Value>) {
+        let value = self.redact_value(value, &[]);
         for e in &self.exporters {
             e.exporter.set_optimize(value.as_ref());
         }
@@ -402,6 +412,7 @@ impl ExportManager {
 
     /// Hand the result of `--complexity` to the exporters that include it.
     pub fn set_complexity(&self, value: Option<serde_json::Value>) {
+        let value = self.redact_value(value, &[]);
         for e in &self.exporters {
             e.exporter.set_complexity(value.as_ref());
         }
@@ -409,6 +420,7 @@ impl ExportManager {
 
     /// Hand the result of `--roofline` to the exporters that include it.
     pub fn set_roofline(&self, value: Option<serde_json::Value>) {
+        let value = self.redact_value(value, &[]);
         for e in &self.exporters {
             e.exporter.set_roofline(value.as_ref());
         }
@@ -435,12 +447,40 @@ impl ExportManager {
         }
     }
 
+    /// With `--redact-command-line`, redact the commands named in `value` (`command` keys).
+    /// `results` tells a `--command-name` from a command; other strings are taken as commands.
+    pub fn redact_value(
+        &self,
+        value: Option<serde_json::Value>,
+        results: &[BenchmarkResult],
+    ) -> Option<serde_json::Value> {
+        if !self.redact {
+            return value;
+        }
+        let map = crate::redaction::CommandMap::new(results);
+        value.map(|mut v| {
+            map.redact_json(&mut v);
+            v
+        })
+    }
+
     pub fn write_results(
         &self,
         results: &[BenchmarkResult],
         reference: Option<&BenchmarkResult>,
         intermediate: bool,
     ) -> Result<()> {
+        // `--redact-command-line`: every exporter, and the Pareto analysis, sees the redacted
+        // commands (and `command_hash`)
+        let redacted;
+        let redacted_reference;
+        let (results, reference) = if self.redact {
+            redacted = crate::redaction::results(results);
+            redacted_reference = reference.map(crate::redaction::result);
+            (redacted.as_slice(), redacted_reference.as_ref())
+        } else {
+            (results, reference)
+        };
         // The tests and the bootstrap of '--pareto-significance' and '--pareto-probability'
         // run once, for the final export
         let intermediate_config = self

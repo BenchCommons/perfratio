@@ -510,6 +510,7 @@ pub const REGISTRY: &[Spec] = &[
 /// `$defs/result` in the JSON Schema.
 pub const NON_METRIC_FIELDS: &[&str] = &[
     "command",
+    "command_hash",
     "mode",
     "iterations",
     "command_with_unused_parameters",

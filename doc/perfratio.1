@@ -593,7 +593,29 @@ Export every \fB\-\-meta\fR value as given, without redaction.
 .HP
 \fB\-\-redact\-command\-line\fR
 .IP
-Opt in. In perfratio.command_line of the JSON export, and so in command.json and results.json of an \fB\-\-evidence\fR bundle, replace by "[redacted]" the value of \fB\-\-setup\fR, \fB\-\-prepare\fR, \fB\-\-conclude\fR and \fB\-\-cleanup\fR, the value of a \fB\-\-meta\fR whose key names a secret (also with \fB\-\-no\-redact\-meta\fR), and every argument of the benchmarked commands (only the program word is kept, after any leading NAME=value, which is redacted). With \fB\-\-verdict\-json\fR, "baseline" becomes the file name. \fB\-\-command\-name\fR, \fB\-\-parameter\-list\fR, \fB\-\-parameter\-scan\fR and \fB\-\-shell\fR are not redacted. results[].command keeps the command as typed, because \fB\-\-compare\fR matches on it. The type of every field is unchanged. Without this option the command line is exported as typed.
+Opt in. Redact what may carry a secret in every shared output: the JSON export, the \fB\-\-evidence\fR bundle (results.json, command.json, validation.json, quality.json), CSV, Markdown, AsciiDoc, Org\-mode and HTML exports, and \fB\-\-verdict\-json\fR. The marker is the string "[redacted]". The terminal output, the shell history and the original files are not changed, and the number and the type of every field are unchanged. Without this option everything is exported as typed (except the value of \fB\-\-power\-meter\fR, which is always hidden), and the program path in perfratio.command_line is reduced to its file name.
+.IP
+A key is secret by the rule of \fB\-\-meta\fR (api_key, AccessKey; not cache_key). Per option:
+.RS
+.IP "benchmarked commands, \-\-reference"
+Keep the program word; every later word becomes one [redacted] (curl [redacted]); a leading NAME=value becomes NAME=[redacted]. Also in results[].command.
+.IP "\-\-setup \-\-prepare \-\-conclude \-\-cleanup"
+Whole value redacted.
+.IP "\-\-meta, \-\-label KEY=VALUE"
+Value redacted when the key is secret (also with \fB\-\-no\-redact\-meta\fR).
+.IP "\-\-command\-name, \-n"
+Value of a word KEY=VALUE with a secret key is redacted. Also in results[].command.
+.IP "\-\-parameter\-list, \-\-parameter\-sample"
+Values redacted when the parameter name is secret, also in results[].parameters and inside the command. \fB\-\-parameter\-file\fR keeps the file name only; \fB\-\-parameter\-scan\fR is kept.
+.IP "\-\-shell, \-\-collector\-plugin"
+Keep the file name of the executable (bash, not /usr/bin/bash); the arguments of the shell become [redacted]. Also in results[].shell.
+.RE
+.IP
+\fB\-\-verdict\-json\fR "baseline" is reduced to the file name. Every command string in perfratio.compare, optimize, complexity and roofline is redacted as results[].command.
+.IP
+results[].command_hash (schemaVersion 1.49) is added: "sha256:" and 64 hex digits of the original command. \fB\-\-compare\fR matches results by this hash (or by the hash of results[].command when the baseline has none), so a redacted export is a valid baseline, and two commands that differ only in redacted words stay different. The hash is an identifier, not encryption: a short command with a weak secret can be guessed offline.
+.IP
+Not redacted: the program word and its directory in a command (rename a secret program), a secret in free text of \fB\-\-command\-name\fR not written KEY=VALUE, the values of \fB\-\-parameter\-list\fR for a non\-secret name, non\-secret \fB\-\-meta\fR and \fB\-\-label\fR values, plain option values such as \fB\-\-export\-json\fR paths, and environment variables read by the command. See docs/specs/command\-line\-redaction.md.
 .HP
 \fB\-\-evidence\fR \fIDIR\fP
 .IP

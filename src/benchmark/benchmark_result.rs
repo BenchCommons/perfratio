@@ -13,6 +13,15 @@ pub struct BenchmarkResult {
     /// The full command line of the program that is being benchmarked
     pub command: String,
 
+    /// `sha256:<hex>` of `command` before `--redact-command-line` changed it; what `--compare`
+    /// matches on. Only present in a redacted export (new in 1.49, #445).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_hash: Option<String>,
+
+    /// `command` is a `--command-name`, not a command line (not exported)
+    #[serde(default, skip)]
+    pub command_is_name: bool,
+
     /// The full command line of the program that is being benchmarked, possibly including a list of
     /// parameters that were not used in the command line template.
     #[serde(default, skip_serializing)]

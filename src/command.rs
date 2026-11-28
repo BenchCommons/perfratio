@@ -176,6 +176,11 @@ impl<'a> Command<'a> {
         }
     }
 
+    /// Whether the command has a `--command-name`
+    pub fn is_named(&self) -> bool {
+        self.name.is_some()
+    }
+
     pub fn get_name(&self) -> String {
         self.name.map_or_else(
             || self.get_command_line(),

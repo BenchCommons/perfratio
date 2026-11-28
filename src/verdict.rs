@@ -445,7 +445,7 @@ pub fn build_with(
             .cloned()
             .collect(),
     });
-    Document {
+    let mut document = Document {
         verdict_version: VERDICT_VERSION,
         tool: Tool {
             name: "perfratio",
@@ -472,7 +472,32 @@ pub fn build_with(
         commands,
         new: comparison.new.iter().map(|s| s.to_string()).collect(),
         removed: comparison.removed.iter().map(|s| s.to_string()).collect(),
+    };
+    if redact_baseline {
+        // The commands are redacted as in the JSON export; a command that is not in the
+        // comparison (`new`, `removed`) is taken as a command, not as a `--command-name`
+        let map = crate::redaction::CommandMap::new(
+            comparison
+                .deltas
+                .iter()
+                .flat_map(|d| [d.current, d.baseline]),
+        );
+        for c in &mut document.commands {
+            c.command = map.apply(&c.command);
+            c.budgets
+                .iter_mut()
+                .for_each(|b| b.command = map.apply(&b.command));
+        }
+        if let Some(gate) = document.gate.as_mut() {
+            gate.other_budgets
+                .iter_mut()
+                .for_each(|b| b.command = map.apply(&b.command));
+        }
+        for name in document.new.iter_mut().chain(document.removed.iter_mut()) {
+            *name = map.apply(name);
+        }
     }
+    document
 }
 
 /// Options whose files perfratio reads: the verdict path must not be one of them.

@@ -73,35 +73,40 @@ impl Comparison<'_> {
 
 /// The name that matches a result with its baseline: the displayed command
 /// name (after parameter substitution, or the `-n` name).
-fn key(result: &BenchmarkResult) -> &str {
-    &result.command
+/// With `--redact-command-line` the export has `command_hash` (of the original) next to a
+/// redacted `command`; otherwise the hash is computed, so that both kinds of export match (#445).
+fn key(result: &BenchmarkResult) -> String {
+    result
+        .command_hash
+        .clone()
+        .unwrap_or_else(|| crate::redaction::command_hash(&result.command))
 }
 
 pub fn compare<'a>(
     baseline: &'a [BenchmarkResult],
     current: &'a [BenchmarkResult],
 ) -> Comparison<'a> {
-    let base_by_name: HashMap<&str, &BenchmarkResult> =
+    let base_by_name: HashMap<String, &BenchmarkResult> =
         baseline.iter().map(|r| (key(r), r)).collect();
-    let current_names: std::collections::HashSet<&str> = current.iter().map(key).collect();
+    let current_names: std::collections::HashSet<String> = current.iter().map(key).collect();
 
     let mut comparison = Comparison::default();
     for cur in current {
-        match base_by_name.get(key(cur)) {
+        match base_by_name.get(&key(cur)) {
             Some(&base) => comparison.deltas.push(Delta {
-                name: key(cur),
+                name: &cur.command,
                 baseline: base,
                 current: cur,
                 rel_change: rel_change(base, cur),
                 p_value: p_value(base, cur),
             }),
-            None => comparison.new.push(key(cur)),
+            None => comparison.new.push(&cur.command),
         }
     }
     comparison.removed = baseline
         .iter()
-        .map(key)
-        .filter(|name| !current_names.contains(name))
+        .filter(|r| !current_names.contains(&key(r)))
+        .map(|r| r.command.as_str())
         .collect();
     comparison
 }

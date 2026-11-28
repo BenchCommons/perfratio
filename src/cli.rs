@@ -1443,15 +1443,22 @@ pub fn build_command() -> Command {
             Arg::new("redact-command-line")
                 .long("redact-command-line")
                 .action(ArgAction::SetTrue)
-                .help("Replace what may carry a secret in 'perfratio.command_line' by \"[redacted]\".")
+                .help("Replace what may carry a secret in the exports (command line, commands, labels) by \"[redacted]\".")
                 .long_help(
-                    "Opt in: in 'perfratio.command_line' of the JSON export (and so in the \
-                     '--evidence' bundle, which copies it) replace by \"[redacted]\" the value of \
-                     '--setup', '--prepare', '--conclude' and '--cleanup', the value of a '--meta' \
-                     whose key names a secret (also with '--no-redact-meta'), and every argument \
-                     of the benchmarked commands (only the program word is kept, after any leading NAME=value, which is redacted). The commands \
-                     stay as typed in 'results[].command', which '--compare' matches on, so \
-                     keep secrets out of them in any case. Without this option the command line is exported as typed.",
+                    "Opt in, for outputs you share (JSON export, '--evidence' bundle, other \
+                     exports, '--verdict-json'): replace by \"[redacted]\" the value of \
+                     '--setup', '--prepare', '--conclude' and '--cleanup', the value of a \
+                     '--meta' or '--label' whose key names a secret (also with \
+                     '--no-redact-meta'), the values of '--parameter-list' parameters named like a secret, a \
+                     'KEY=VALUE' word of '--command-name' with a secret key, the arguments of \
+                     '--shell', and every argument of the benchmarked commands (only the \
+                     program word is kept; the same in 'results[].command'). \
+                     '--collector-plugin' and '--shell' keep the file name of the executable. \
+                     '--compare' still matches the commands, by 'results[].command_hash' \
+                     (sha256 of the original command; an identifier, not encryption). \
+                     Not redacted: the program word, free text in '--command-name', \
+                     environment variables the command reads. Without this option everything \
+                     is exported as typed. Terminal output is not redacted. See docs/specs/command-line-redaction.md.",
                 ),
         )
         .arg(
