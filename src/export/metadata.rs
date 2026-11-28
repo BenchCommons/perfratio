@@ -536,32 +536,42 @@ fn command_line(args: impl IntoIterator<Item = std::ffi::OsString>) -> Vec<Strin
     args
 }
 
-/// The `--power-meter` command may carry credentials (a token in a URL, a password), so
-/// the export keeps the option but not its value.
+/// Options whose value is a command that can carry a secret (a token in a URL, a password):
+/// `(long name, short name, only with --redact-command-line)`. The export keeps the option
+/// but not its value. The `--power-meter` value is always hidden; the others only with
+/// `--redact-command-line`. Both [`command_line`] and [`redact_command_line`] read this table.
+const COMMAND_VALUE_OPTIONS: [(&str, Option<char>, bool); 5] = [
+    ("power-meter", None, false),
+    ("setup", Some('s'), true),
+    ("prepare", Some('p'), true),
+    ("conclude", Some('C'), true),
+    ("cleanup", Some('c'), true),
+];
+
+/// Hide the value of the always-redacted options of [`COMMAND_VALUE_OPTIONS`].
 fn redact_power_meter(args: &mut [String]) {
     const REDACTED: &str = "<redacted>";
+    let always = || {
+        COMMAND_VALUE_OPTIONS
+            .iter()
+            .filter(|(_, _, opt_in)| !opt_in)
+    };
     let mut previous_is_option = false;
     for arg in args.iter_mut().skip(1) {
         if previous_is_option {
             *arg = REDACTED.into();
             previous_is_option = false;
-        } else if arg == "--power-meter" {
-            previous_is_option = true;
-        } else if arg.starts_with("--power-meter=") {
-            *arg = format!("--power-meter={REDACTED}");
+        } else if let Some(long) = arg.strip_prefix("--") {
+            match long.split_once('=') {
+                Some((name, _)) if always().any(|(l, _, _)| *l == name) => {
+                    *arg = format!("--{name}={REDACTED}");
+                }
+                None if always().any(|(l, _, _)| *l == long) => previous_is_option = true,
+                _ => {}
+            }
         }
     }
 }
-
-/// Options whose value is a command that can carry a secret (a token in a URL, a password):
-/// `(long name, short name)`. `--redact-command-line` replaces their values.
-#[cfg(feature = "cli")]
-const COMMAND_VALUE_OPTIONS: [(&str, char); 4] = [
-    ("setup", 's'),
-    ("prepare", 'p'),
-    ("conclude", 'C'),
-    ("cleanup", 'c'),
-];
 
 /// Whether `name` can be the name of a shell variable assignment (`NAME=value`)
 #[cfg(feature = "cli")]
@@ -603,7 +613,10 @@ pub(crate) fn redact_command_line(args: Vec<String>, command: &clap::Command) ->
             .map(|a| (a.get_id().as_str().to_string(), takes_value(a)))
     };
     let redact_value = |id: &str, value: &str| -> String {
-        if COMMAND_VALUE_OPTIONS.iter().any(|(long, _)| *long == id) {
+        if COMMAND_VALUE_OPTIONS
+            .iter()
+            .any(|(long, _, opt_in)| *opt_in && *long == id)
+        {
             REDACTED.to_string()
         } else if id == "meta" {
             match value.split_once('=') {

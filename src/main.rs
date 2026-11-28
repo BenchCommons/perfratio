@@ -283,6 +283,10 @@ fn run() -> Result<()> {
     let _collectors = CollectorGuard;
     perfratio::collector::init(&options.collector_plugins)?;
 
+    if let Some(path) = cli_arguments.get_one::<String>("verdict-json") {
+        perfratio::verdict::remove_stale(path)?;
+    }
+
     let mut scheduler = Scheduler::new(&commands, &options, &export_manager);
     scheduler.add_imported_results(imported_results);
     scheduler.run_benchmarks()?;

@@ -119,13 +119,23 @@ they are independent (a regression within a 10% budget is `regressed` with a pas
   assessment `inconclusive` (`no_samples`).
 - Several `--compare`d runs of one command name use the first match, as `--compare` does.
 
+## Stale file (#22 L6)
+Before measuring (after the arguments and the baseline are validated), perfratio removes an
+existing file at the `--verdict-json` path. If the run then fails or is interrupted, no file
+exists, so a consumer can't read the verdict of an earlier run as the current one. A regular file
+is removed; a symlink is unlinked itself and its target is never touched; a missing path is fine;
+a directory or special file is left alone. If the file can't be removed the run stops with an
+error before measuring. The final write is still atomic. A run that fails validation before this
+point leaves the old file, because nothing was measured. The document keeps `run_id` and
+`started_at` for consumers that want to check.
+
 ## Test plan (implemented)
 `tests/verdict_tests.rs` on `--compare` fixtures made with `--debug-mode`: unchanged, improved
 (change, interval, p-value), regressed, trade-off (faster, more memory), a failing budget
 (exit code 3, file still written, budgets per command), a passing gate, budgets of an added
 command, too few runs, a metric missing in the baseline (`--energy` only in the current run),
 `--noise-threshold`, `--equivalence-margin`, `--verdict-json` without `--compare`, first key, and
-validation against `docs/schema/verdict.schema.json` (strict copy).
+validation against `docs/schema/verdict.schema.json` (strict copy), an old file removed when the run fails, kept when validation fails, and a symlink unlinked with its target kept.
 
 ## MCP server: not implemented, needs a maintainer decision
 The issue proposes "an optional MCP server binary exposing run/compare/capabilities". The verdict

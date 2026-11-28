@@ -475,6 +475,28 @@ pub fn build_with(
     }
 }
 
+/// Remove the verdict file of an earlier run before measuring, so that a run that fails
+/// before writing its verdict doesn't leave the old one for a consumer to read (#22 L6).
+/// A regular file, or a symlink (the link itself is removed, never its target), is removed.
+/// A missing path is fine. A directory or a special file is left alone: the final write
+/// reports it.
+pub fn remove_stale(path: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let path = std::path::Path::new(path);
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => std::fs::remove_file(path)
+            .with_context(|| {
+                format!(
+                    "Could not remove the old verdict file '{}'; remove it or choose another path",
+                    path.display()
+                )
+            }),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("Could not inspect '{}'", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

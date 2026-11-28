@@ -327,3 +327,58 @@ fn redact_command_line_reduces_baseline_to_the_file_name() {
     assert_eq!(doc["baseline"], "baseline.json");
     assert_eq!(doc["baseline_file"], "baseline.json");
 }
+
+#[test]
+fn a_run_that_fails_early_does_not_leave_the_old_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let out = dir.path().join("verdict.json");
+    std::fs::write(&out, r#"{"verdict":"old"}"#).unwrap();
+    // The command fails: perfratio stops before it writes a verdict
+    perfratio()
+        .args(["--debug-mode", "--runs=5", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&out)
+        .args(["--", "false-command-that-does-not-exist"])
+        .assert()
+        .failure();
+    assert!(!out.exists(), "the old verdict file is still there");
+}
+
+#[test]
+fn a_bad_baseline_keeps_the_old_verdict_because_nothing_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("verdict.json");
+    std::fs::write(&out, "old").unwrap();
+    perfratio()
+        .args(["--debug-mode", "--compare"])
+        .arg(dir.path().join("missing.json"))
+        .arg("--verdict-json")
+        .arg(&out)
+        .arg("sleep 0.1")
+        .assert()
+        .failure();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_is_unlinked_and_its_target_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let target = dir.path().join("target.json");
+    std::fs::write(&target, "precious").unwrap();
+    let out = dir.path().join("verdict.json");
+    std::os::unix::fs::symlink(&target, &out).unwrap();
+    perfratio()
+        .args(["--debug-mode", "--runs=5", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&out)
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .success();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
+    assert!(!out.symlink_metadata().unwrap().file_type().is_symlink());
+}
