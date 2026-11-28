@@ -216,7 +216,7 @@ The second binary `perfratio-mcp` is a Model Context Protocol server over stdio 
 timings. perfratio owns this output, and consumers such as `tools-benchmark` read it.
 The current version is `"1.49"`. The `perfratio` key holds run metadata and `perfratio.measurements` says whether time, memory, energy and resource counters were measured, unavailable or not requested.
 
-**Secrets.** The export records the commands and the full command line exactly as typed
+**Secrets.** By default the export records the commands and the full command line exactly as typed
 (`results[].command`, `perfratio.command_line`), plus an environment block, and `--evidence`
 bundles copy them. Keep tokens and passwords out of command arguments and `--meta` values
 before you share an export. As a safety net, the value of a `--meta` key that names a secret
@@ -226,11 +226,16 @@ camelCase and is redacted if a segment is `token`, `secret`, `password`, `passwd
 `private`, `ssh`, `auth` or `priv` (`api_key`, `AccessKey`); `key`, `cache_key` and `sort_key`
 are kept. `--no-redact-meta` turns this off. Nothing else is redacted by default.
 
-`--redact-command-line` (opt-in) goes further in `perfratio.command_line`, and so in the
-`--evidence` bundle: it replaces by `[redacted]` the values of `--setup`, `--prepare`,
-`--conclude` and `--cleanup`, the value of a `--meta` whose key names a secret (also with
-`--no-redact-meta`), and the arguments of the benchmarked commands (`curl [redacted]`).
-`results[].command` is not changed, because `--compare` matches on it.
+`--redact-command-line` (opt-in) goes further, in every shared output: the JSON export, the
+`--evidence` bundle, the CSV/Markdown/AsciiDoc/Org-mode/HTML exports and `--verdict-json`. It
+replaces by `[redacted]` the values of `--setup`, `--prepare`, `--conclude` and `--cleanup`, the
+values of `--meta` and `--label` with a secret key (also with `--no-redact-meta`), the values of
+`--parameter-list` parameters with a secret name, the arguments of `--shell`, and the arguments of
+the benchmarked commands (`curl [redacted]`), also in `results[].command`. `results[].command_hash`
+(`sha256:<hex>` of the original command, schemaVersion 1.49) lets `--compare` still match results,
+so a redacted export is a valid baseline. Not redacted: the program word, a secret in a free-text
+`--command-name`, environment variables read by the command, and the terminal output. See
+[docs/specs/command-line-redaction.md](docs/specs/command-line-redaction.md).
 
 The contract is a top-level `"schemaVersion": "MAJOR.MINOR"` string. Consumers must ignore
 unknown keys and accept any MINOR version of the MAJOR version they support. A removed or
