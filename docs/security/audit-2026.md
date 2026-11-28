@@ -155,7 +155,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   next to the target and `rename` it into place at the end, so the final directory appears
   complete or not at all.
 - State: **master**. Corrigido em parte em #428: files are written with `create_new` and
-  `O_NOFOLLOW`. The 0700 directory mode for a new directory: corrigido em #436. The temp-directory plus `rename` is not done (open).
+  `O_NOFOLLOW`. The 0700 directory mode for a new directory: corrigido em #436. Temporary file plus `rename` per file: corrigido em #443 (same directory, `create_new`, `O_NOFOLLOW`; a planted symlink is replaced, not followed).
 
 ### L2. Collector plugin: path lookup, unbounded reply queue, inherited environment
 
@@ -296,13 +296,11 @@ Not fixed, and why. None needs a fix before #22 is closed if each gets its own i
 | Item | Why it stays |
 |---|---|
 | M3 recommendations 2 and 3 (`--redact-command-line`, table-driven redaction) | New option and contract note for `command_line` and the bundle; needs a design decision |
-| L1 temp directory plus `rename` | Changes how the bundle is written; small gain (attacker already runs as the user) |
 | L2 unsolicited line as protocol error | Behavior change of the plugin protocol; memory is already bounded |
 | L4 `dlopen` by soname | Needs NVIDIA/AMD hardware to test the path order |
 | L5 PID reuse window in `--membw` | Wrong placement data only; needs NUMA hardware |
 | L6 verdict run id, `started_at`, file-name-only `baseline` | Changes the verdict schema: version it |
 | L9 `PERFRATIO_RUN_DIR` | Accepted risk |
-| I1 Windows device names in `is_plain_name` | Only if Windows supports `--verify-evidence` |
 | Enable private vulnerability reporting; winget identifier | Repository settings, external |
 | Energy (RAPL) on bare metal | Hardware (CI covers time and memory only) |
 
@@ -313,8 +311,7 @@ Not fixed, and why. None needs a fix before #22 is closed if each gets its own i
   SHA-256 printed by `--verify-evidence` was pinned elsewhere. **master**. `docs/specs/evidence-bundle.md` documents this
   (secrets, pinned hash, no signature). The names
   `CON`, `NUL` and similar Windows device names pass `is_plain_name` (`src/evidence.rs:233`). They are
-  harmless on Unix and could matter on Windows; reject them if Windows is supported for
-  `--verify-evidence`.
+  harmless on Unix and could matter on Windows; corrigido em #443: rejected on all platforms (any case, with or without extension).
 - I2. (**master**) `--power-meter` and `--prepare` style options run a shell command by design. That
   matches the README note on parameter substitution (#37) and the `--shell=none` mode. The
   meter command is never exported (`redact_power_meter`, `src/export/metadata.rs:496`), and the meter reply is
