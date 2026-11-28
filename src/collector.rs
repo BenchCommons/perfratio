@@ -255,6 +255,7 @@ fn check_reply_type(value: &Value, expected: &str) -> Result<()> {
 type Line = std::io::Result<Option<String>>;
 
 /// Reads one line of at most [`MAX_LINE`] bytes; `None` at end of stream.
+#[doc(hidden)]
 pub fn read_line_limited<R: BufRead>(reader: &mut R) -> Line {
     let mut buffer = Vec::new();
     let read = reader
