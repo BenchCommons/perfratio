@@ -294,6 +294,205 @@ fn the_document_matches_its_schema() {
     }
 }
 
+/// The 1.1 schema with the additions of 1.1 taken out: what a 1.0 reader was promised.
+fn schema_without_1_1_additions() -> Value {
+    let mut schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/docs/schema/verdict.schema.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    schema["properties"]["verdictVersion"] = json!({ "enum": ["1.0", "1.1"] });
+    let new_keys = ["run_id", "started_at", "baseline_file"];
+    for key in new_keys {
+        schema["properties"].as_object_mut().unwrap().remove(key);
+    }
+    schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|k| !new_keys.contains(&k.as_str().unwrap()));
+    schema
+}
+
+#[test]
+fn a_1_0_file_is_valid_against_the_schema_minus_the_1_1_additions() {
+    // Additive compatibility: every key and type of 1.0 is unchanged in the 1.1 schema.
+    let fixture: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/verdict-1.0.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fixture["verdictVersion"], "1.0");
+    let schema = schema_without_1_1_additions();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&fixture)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    // and the 1.1 schema as published rejects it only for the version and the new keys
+    let published: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/docs/schema/verdict.schema.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let strict = jsonschema::validator_for(&published).unwrap();
+    let messages: Vec<String> = strict
+        .iter_errors(&fixture)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(
+        messages.iter().all(|m| m.contains("1.1")
+            || m.contains("run_id")
+            || m.contains("started_at")
+            || m.contains("baseline_file")),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_1_1_document_is_valid_for_a_1_0_reader() {
+    // Dropping the keys added in 1.1 leaves a document a 1.0 reader understands.
+    let (mut doc, assert) = verdict(SAME_APP, SAME_OTHER, &[]);
+    assert.success();
+    let object = doc.as_object_mut().unwrap();
+    for key in ["run_id", "started_at", "baseline_file"] {
+        assert!(object.remove(key).is_some(), "{key}");
+    }
+    let validator = jsonschema::validator_for(&schema_without_1_1_additions()).unwrap();
+    let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Keys of a pretty-printed document in file order, as `path -> keys` (arrays do not add a level).
+fn keys_by_parent(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        let Some((key, after)) = rest.split_once("\": ") else {
+            continue;
+        };
+        let indent = line.len() - trimmed.len();
+        while stack.last().is_some_and(|(i, _)| *i >= indent) {
+            stack.pop();
+        }
+        let parent: Vec<&str> = stack.iter().map(|(_, k)| k.as_str()).collect();
+        let parent = parent.join("/");
+        match groups.iter_mut().find(|(p, _)| *p == parent) {
+            Some((_, keys)) => {
+                if !keys.contains(&key.to_string()) {
+                    keys.push(key.to_string());
+                }
+            }
+            None => groups.push((parent, vec![key.to_string()])),
+        }
+        if after == "{" || after == "[" {
+            stack.push((indent, key.to_string()));
+        }
+    }
+    groups
+}
+
+fn written_text(extra: &[&str]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let out = dir.path().join("v.json");
+    perfratio()
+        .args(["--debug-mode", "--runs=5", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&out)
+        .args(extra)
+        .args(["-n", "app", SAME_APP, "-n", "other", SAME_OTHER])
+        .assert()
+        .success();
+    std::fs::read_to_string(&out).unwrap()
+}
+
+#[test]
+fn serialization_is_deterministic_for_every_key() {
+    let extra = ["--budget", "wall=+5%", "--equivalence-margin", "5%"];
+    let first = keys_by_parent(&written_text(&extra));
+    let second = keys_by_parent(&written_text(&extra));
+    assert_eq!(first, second);
+    let order = |path: &str| -> Vec<&str> {
+        first
+            .iter()
+            .find(|(p, _)| p == path)
+            .unwrap_or_else(|| panic!("no keys under {path:?}: {first:?}"))
+            .1
+            .iter()
+            .map(String::as_str)
+            .collect()
+    };
+    assert_eq!(
+        order(""),
+        [
+            "verdictVersion",
+            "tool",
+            "run_id",
+            "started_at",
+            "baseline",
+            "baseline_file",
+            "settings",
+            "verdict",
+            "summary",
+            "gate",
+            "commands",
+            "new",
+            "removed"
+        ]
+    );
+    assert_eq!(order("tool"), ["name", "version"]);
+    assert_eq!(
+        order("settings"),
+        [
+            "estimator",
+            "confidence_level",
+            "significance_level",
+            "noise_threshold",
+            "equivalence_margin"
+        ]
+    );
+    assert_eq!(
+        order("summary"),
+        [
+            "improved",
+            "regressed",
+            "trade_off",
+            "unchanged",
+            "inconclusive",
+            "not_evaluated"
+        ]
+    );
+    assert_eq!(order("gate"), ["verdict", "failures", "on_unavailable"]);
+    assert_eq!(
+        order("commands"),
+        ["command", "verdict", "metrics", "budgets"]
+    );
+    assert_eq!(
+        &order("commands/metrics")[..3],
+        ["metric", "direction", "assessment"]
+    );
+    assert_eq!(order("commands/metrics/runs"), ["baseline", "current"]);
+    assert_eq!(
+        &order("commands/budgets")[..4],
+        ["command", "metric", "kind", "op"]
+    );
+}
+
 #[test]
 fn equivalence_is_reported_with_a_margin() {
     let (doc, assert) = verdict(SAME_APP, SAME_OTHER, &["--equivalence-margin", "5%"]);
