@@ -110,9 +110,9 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   `command_line`, `results[].command` and the bundle. (3) Make `redact_power_meter`
   table-driven (a list of option names) instead of one function per option. Adding a
   redaction option changes the export contract: version it and note it in the spec.
-- State: open, **master**. Partly mitigated: `--power-meter` is redacted, and `--evidence`
+- State: **master**, **fully fixed** (#426, #433, #444, #450, #454; issue #445). Earlier state: partly mitigated: `--power-meter` is redacted, and `--evidence`
   and `--meta` warn. Corrigido em parte em #426: warning added to the `--export-json` help
-  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` is kept because `--compare` matches on it. Corrigido em #450 (recommendation 3): one `COMMAND_VALUE_OPTIONS` table drives both redaction paths.
+  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` was kept in this version. Corrigido em #454: `--redact-command-line` also redacts `results[].command`, `shell`, `parameters`, labels, `--command-name`, `--collector-plugin` and `--parameter-*` in every export, the bundle and `--verdict-json`, and `results[].command_hash` (schemaVersion 1.49) keeps `--compare` working. Corrigido em #450 (recommendation 3): one `COMMAND_VALUE_OPTIONS` table drives both redaction paths.
 
 ### M4. Text from the benchmarked program is printed unescaped (region protocol, persistent mode)
 
@@ -155,7 +155,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   next to the target and `rename` it into place at the end, so the final directory appears
   complete or not at all.
 - State: **master**. Corrigido em parte em #428: files are written with `create_new` and
-  `O_NOFOLLOW`. The 0700 directory mode for a new directory: corrigido em #436. Temporary file plus `rename` per file: corrigido em #443 (same directory, `create_new`, `O_NOFOLLOW`; a planted symlink is replaced, not followed).
+  `O_NOFOLLOW`. The 0700 directory mode for a new directory: corrigido em #436. Temporary file plus `rename` per file: corrigido em #443 (same directory, `create_new`, `O_NOFOLLOW`; a planted symlink is replaced, not followed). Whole-bundle atomic publication: corrigido em #452 (staging directory `<dir>.perfratio-staging-<pid>` with mode 0700, verified, then renamed; `.`, the cwd, its ancestors and mountpoints are refused). **Fully fixed** (#428, #436, #443, #452; issue #446).
 
 ### L2. Collector plugin: path lookup, unbounded reply queue, inherited environment
 
@@ -175,7 +175,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   protocol error. The trust warning and the environment note already exist.
 - State: **master** (#403 merged). Corrigido em #436: the reply queue is `sync_channel(8)`, so an
   unsolicited flood blocks the reader thread instead of growing memory. An unsolicited line is a protocol error
-  that ends the session: corrigido em #442.
+  that ends the session: corrigido em #442. Explicit request/reply state machine (a line after a reply or after the last reply is an error; at shutdown it exits 1 and keeps the export and verdict): corrigido em #453. **Fully fixed** (#436, #442, #453; issue #448).
 
 ### L3. Valgrind adapter: binary chosen by an environment variable, unbounded profile read
 
@@ -249,7 +249,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: remove or truncate the target at start (after argument validation), add a
   run id and `started_at`, document that string fields are data and never instructions,
   and consider the file name only (as for the program name) in `baseline`.
-- State: **master**. Corrigido em #444 (run id, `started_at`, `baseline_file`) e #450 (arquivo velho removido no início). Detalhe de #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline_file` holds the file name and `--redact-command-line` reduces `baseline` to it. The stale file is removed at start in #450, and the text-field note is in `docs/specs/verdict-json.md`.
+- State: **master**. Corrigido em #444 (run id, `started_at`, `baseline_file`) e #450 (arquivo velho removido no início). Detalhe de #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline_file` holds the file name and `--redact-command-line` reduces `baseline` to it. The stale file is removed at start in #450, and the text-field note is in `docs/specs/verdict-json.md`. Compatibility tests with a 1.0 fixture and key order: #451 (issue #447). `results[].command` and the other fields of the export are redacted with `--redact-command-line` in #454. **Fully fixed** (#444, #450, #451, #454; issues #445, #447).
 
 ### L7. Test hook `PERFRATIO_SYSTEM_CHECK_ROOT` is active in release builds
 
@@ -288,9 +288,9 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: none beyond documenting that the artifact directory should be private.
 - State: **master**, accepted risk unless perfratio runs privileged on a shared directory.
 
-## Remaining after #444
+## Remaining after #454
 
-Checked against `master` at `f057b5f`: every item marked "corrigido" above was found in the
+Checked against `master` at `4afed73`: every item marked "corrigido" above was found in the
 code. Only the items below are not fixed.
 
 | Item | Why it stays | Tracking |
@@ -335,6 +335,6 @@ code. Only the items below are not fixed.
 
 | Item | Where to track |
 |---|---|
-| Open items | See "Remaining after #444" |
+| Open items | See "Remaining after #454" |
 | Fuzz targets for `--verify-evidence`, collector replies, `parse_numa_maps`, `parse_format` | **Done in #442**: `fuzz/fuzz_targets/` |
 | Windows: `unsafe` review and `windows_timer.rs` panics, `winget` identifier | `docs/specs/security-review-1.0.md`; winget in #441 |
