@@ -327,3 +327,199 @@ fn redact_command_line_reduces_baseline_to_the_file_name() {
     assert_eq!(doc["baseline"], "baseline.json");
     assert_eq!(doc["baseline_file"], "baseline.json");
 }
+
+#[test]
+fn a_run_that_fails_early_does_not_leave_the_old_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let out = dir.path().join("verdict.json");
+    std::fs::write(&out, r#"{"verdict":"old"}"#).unwrap();
+    // The command fails: perfratio stops before it writes a verdict
+    perfratio()
+        .args(["--debug-mode", "--runs=5", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&out)
+        .args(["--", "false-command-that-does-not-exist"])
+        .assert()
+        .failure();
+    assert!(!out.exists(), "the old verdict file is still there");
+}
+
+#[test]
+fn a_bad_baseline_keeps_the_old_verdict_because_nothing_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("verdict.json");
+    std::fs::write(&out, "old").unwrap();
+    perfratio()
+        .args(["--debug-mode", "--compare"])
+        .arg(dir.path().join("missing.json"))
+        .arg("--verdict-json")
+        .arg(&out)
+        .arg("sleep 0.1")
+        .assert()
+        .failure();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "old");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_is_unlinked_and_its_target_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let target = dir.path().join("target.json");
+    std::fs::write(&target, "precious").unwrap();
+    let out = dir.path().join("verdict.json");
+    std::os::unix::fs::symlink(&target, &out).unwrap();
+    perfratio()
+        .args(["--debug-mode", "--runs=5", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&out)
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .success();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
+    assert!(!out.symlink_metadata().unwrap().file_type().is_symlink());
+}
+
+// A verdict path that is also an input or an export is refused before anything is removed or
+// measured, so a failing run can't delete the baseline.
+fn refuses_overlap(flag: &str, same: impl Fn(&Path) -> PathBuf, setup_input: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let (compare, shared) = if setup_input {
+        (base.clone(), base.clone())
+    } else {
+        (base.clone(), dir.path().join("shared.json"))
+    };
+    let mut cmd = perfratio();
+    cmd.args(["--debug-mode", "--runs=2", "--style=none", "--compare"])
+        .arg(&compare);
+    if flag != "compare" {
+        cmd.arg(format!("--{flag}")).arg(&shared);
+    }
+    cmd.arg("--verdict-json")
+        .arg(same(&shared))
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+    if setup_input {
+        assert!(base.exists(), "the baseline was deleted");
+    }
+    assert!(!dir.path().join("shared.json").exists());
+}
+
+#[test]
+fn verdict_path_equal_to_compare_is_refused() {
+    refuses_overlap("compare", |p| p.to_path_buf(), true);
+}
+
+#[test]
+fn verdict_path_equal_to_compare_with_failing_command_keeps_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let before = std::fs::read(&base).unwrap();
+    perfratio()
+        .args(["--runs=2", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(dir.path().join(".").join("baseline.json"))
+        .args(["--", "false"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+    assert_eq!(std::fs::read(&base).unwrap(), before);
+}
+
+#[test]
+fn verdict_path_equal_to_import_json_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    perfratio()
+        .args(["--debug-mode", "--runs=2", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--import-json")
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&base)
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+    assert!(base.exists());
+}
+
+#[test]
+fn verdict_path_equal_to_export_json_is_refused() {
+    refuses_overlap("export-json", |p| p.to_path_buf(), false);
+}
+
+#[test]
+fn verdict_path_equal_to_export_markdown_is_refused() {
+    refuses_overlap("export-markdown", |p| p.to_path_buf(), false);
+}
+
+#[cfg(unix)]
+#[test]
+fn verdict_path_through_a_symlink_is_refused() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    let link = dir.path().join("link.json");
+    symlink(&base, &link).unwrap();
+    // verdict is a symlink to the baseline
+    perfratio()
+        .args(["--debug-mode", "--runs=2", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--verdict-json")
+        .arg(&link)
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+    assert!(base.exists());
+    // the baseline is given through the symlink and the verdict directly
+    perfratio()
+        .args(["--debug-mode", "--runs=2", "--style=none", "--compare"])
+        .arg(&link)
+        .arg("--verdict-json")
+        .arg(&base)
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+    // an export to a not yet existing file reached through a symlinked directory
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let dirlink = dir.path().join("dirlink");
+    symlink(&real, &dirlink).unwrap();
+    perfratio()
+        .args(["--debug-mode", "--runs=2", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--export-json")
+        .arg(real.join("out.json"))
+        .arg("--verdict-json")
+        .arg(dirlink.join("out.json"))
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("same file"));
+}
+
+#[test]
+fn distinct_verdict_path_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = baseline(dir.path());
+    perfratio()
+        .args(["--debug-mode", "--runs=2", "--style=none", "--compare"])
+        .arg(&base)
+        .arg("--export-json")
+        .arg(dir.path().join("run.json"))
+        .arg("--verdict-json")
+        .arg(dir.path().join("verdict.json"))
+        .args(["-n", "app", "sleep 0.1 0 0 1000"])
+        .assert()
+        .success();
+}
