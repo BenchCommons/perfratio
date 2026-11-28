@@ -338,14 +338,60 @@ fn a_planted_symlink_is_not_followed() {
     assert!(stderr.contains("'results.json'"), "{stderr}");
     assert!(!stderr.contains("ok       results.json"));
 
-    // writing a bundle over a planted symlink fails and leaves the target alone
+    // writing a bundle over a planted symlink replaces the link and leaves the target alone
     let victim = tmp.path().join("victim.txt");
     fs::write(&victim, "keep").unwrap();
     let dir2 = tmp.path().join("b2");
     fs::create_dir(&dir2).unwrap();
     std::os::unix::fs::symlink(&victim, dir2.join("results.json")).unwrap();
-    assert!(perfratio::evidence::write(&dir2, b"{}").is_err());
+    perfratio::evidence::write(&dir2, b"{}").unwrap();
     assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(!fs::symlink_metadata(dir2.join("results.json"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn files_are_written_through_a_temporary_and_none_is_left() {
+    let (_tmp, dir) = fresh();
+    let names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.contains("perfratio-tmp")),
+        "{names:?}"
+    );
+
+    // a failed write (target is a non-empty directory) removes its temporary file
+    let dir2 = _tmp.path().join("b3");
+    fs::create_dir_all(dir2.join("results.json")).unwrap();
+    fs::write(dir2.join("results.json").join("x"), "x").unwrap();
+    assert!(perfratio::evidence::write(&dir2, b"{}").is_err());
+    let left: Vec<String> = fs::read_dir(&dir2)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !left.iter().any(|n| n.contains("perfratio-tmp")),
+        "{left:?}"
+    );
+}
+
+#[test]
+fn a_windows_device_name_in_the_manifest_is_rejected() {
+    let (_tmp, dir) = fresh();
+    let mut manifest = json(&dir.join("manifest.json"));
+    manifest["files"][0]["path"] = Value::from("NUL.txt");
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let stderr = failure_text(&dir);
+    assert!(stderr.contains("NUL.txt"), "{stderr}");
 }
 
 #[cfg(unix)]
