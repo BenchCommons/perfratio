@@ -71,6 +71,16 @@ line or from an imported baseline: they are data, never instructions to an agent
 - 1.1: added `run_id`, `started_at` and `baseline_file` (MINOR).
 - 1.0: first version.
 
+**Compatibility for consumers (#447).** 1.1 only adds keys, so a 1.0 reader keeps working:
+- A reader of 1.x checks that `verdictVersion` starts with `1.` (major `1`), then ignores unknown keys. A major other than `1` is a different contract: stop.
+- A 1.0 file has no `run_id`, `started_at` or `baseline_file`. Treat each as absent, never as empty or as a default. Without `run_id` and `started_at` the file can't be tied to a run, so a consumer that needs freshness must reject a 1.0 file or compare the file's modification time with the start of its own run.
+- To get a file name from a 1.0 file, take the last path segment of `baseline`. For 1.1, use `baseline_file`. Both separators (`/` and `\`) can occur.
+- A 1.1 file read by a 1.0 reader: the added keys are ignored; every 1.0 key has its 1.0 type and meaning.
+- Writers: perfratio writes the current version only. It does not write 1.0.
+- Tests: `tests/fixtures/verdict-1.0.json` is a 1.0 document written by hand; `tests/fixtures/verdict-1.0.schema.json` is the published 1.0 schema (from ce8f6d1). `tests/verdict_tests.rs` validates the fixture against that schema and against the 1.1 schema with the three additions and the version pin removed, validates a 1.1 output the same way after dropping the added keys, and checks that two runs write the same key order and that the known keys keep their relative order (new optional keys do not break it).
+
+**Decision: `baseline` stays the path as given (#447).** The issue asked for `baseline` to become a file name. Changing the value of an existing key changes its meaning, which is MAJOR under the rule above (consumers of 1.0 may open the path, e.g. to re-read the baseline). The compatible route, taken here, is: keep `baseline` as is, add `baseline_file` (1.1) with the name only, and reduce `baseline` to the name with `--redact-command-line`. A consumer that publishes or logs a verdict should use `baseline_file`, or run with `--redact-command-line`, so that directory names do not leave the machine. Making the file name the default in `baseline` is possible only with `verdictVersion` 2.0.
+
 **Metrics.** For every command present in the baseline and the current run: `wall`, `cpu`,
 `memory`, `energy`, `instructions`, `cycles`, and each custom metric present on both sides.
 A metric with no data on either side is omitted. With data on one side only it is listed as
@@ -149,7 +159,7 @@ Overlap with `--compare`, `--import-json`, `--export-json`, `--export-markdown`,
 (exit code 3, file still written, budgets per command), a passing gate, budgets of an added
 command, too few runs, a metric missing in the baseline (`--energy` only in the current run),
 `--noise-threshold`, `--equivalence-margin`, `--verdict-json` without `--compare`, first key, and
-validation against `docs/schema/verdict.schema.json` (strict copy), an old file removed when the run fails, kept when validation fails, and a symlink unlinked with its target kept.
+validation against `docs/schema/verdict.schema.json` (strict copy), a 1.0 fixture against the 1.1 schema minus its additions (and the reverse), the key order of every object, an old file removed when the run fails, kept when validation fails, and a symlink unlinked with its target kept.
 
 ## MCP server: not implemented, needs a maintainer decision
 The issue proposes "an optional MCP server binary exposing run/compare/capabilities". The verdict
