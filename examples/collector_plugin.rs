@@ -6,8 +6,9 @@
 //!
 //! The variable `EXAMPLE_COLLECTOR_MODE` makes it misbehave, so that the tests can check how
 //! perfratio reacts: `bad_hello`, `undeclared`, `error`, `exit_at_start`, `nan`, `unsolicited`,
-//! `unsolicited_read` (a second line with the `read` reply), `late_line` (a second line 100 ms
-//! after the `read` reply, which is after perfratio stopped waiting for one).
+//! `unsolicited_read` (a second line with the `read` reply), `late_line` (a second line sent
+//! after the `read` reply, once the file named by `EXAMPLE_COLLECTOR_LATE_AFTER` exists, which is
+//! after perfratio stopped waiting for one; without the variable, 100 ms after the reply).
 //!
 //! ```text
 //! cargo build --example collector_plugin
@@ -86,7 +87,16 @@ fn main() {
             return;
         }
         if mode == "late_line" && request["type"] == "read" {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            match std::env::var_os("EXAMPLE_COLLECTOR_LATE_AFTER") {
+                // wait for the signal file (at most 10 s) instead of guessing a delay
+                Some(signal) => {
+                    let give_up = Instant::now() + std::time::Duration::from_secs(10);
+                    while !std::path::Path::new(&signal).exists() && Instant::now() < give_up {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
             let _ = writeln!(stdout, "{}", json!({"type": "ok"}));
             let _ = stdout.flush();
         }
