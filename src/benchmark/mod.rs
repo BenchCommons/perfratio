@@ -489,7 +489,7 @@ impl<'a> BenchmarkRunner<'a> {
         self.cool_down();
         // Prepare, command and conclude of the run share one run id
         let _run = crate::run_id::enter(self.concurrency());
-        let _ = self.run_preparation(BenchmarkIteration::Warmup(iteration))?;
+        let _ = self.run_preparation(BenchmarkIteration::Warmup(iteration).hook())?;
         let (result, _) = self.executor.run_command_and_measure(
             self.command,
             BenchmarkIteration::Warmup(iteration),
@@ -501,7 +501,7 @@ impl<'a> BenchmarkRunner<'a> {
             self.timed_out = true;
             return Ok(result.time_real);
         }
-        let _ = self.run_conclusion(BenchmarkIteration::Warmup(iteration))?;
+        let _ = self.run_conclusion(BenchmarkIteration::Warmup(iteration).hook())?;
         if iteration == 0 && self.options.first_run == FirstRunPolicy::Separate {
             self.cold_warmup_time = Some(result.time_real);
         }
@@ -925,7 +925,7 @@ impl<'a> BenchmarkRunner<'a> {
     pub fn run_initial_measurement(&mut self) -> Result<()> {
         self.cool_down();
         let run = crate::run_id::enter(self.concurrency());
-        let preparation_result = self.run_preparation(BenchmarkIteration::Benchmark(0))?;
+        let preparation_result = self.run_preparation(BenchmarkIteration::Benchmark(0).hook())?;
         let preparation_overhead =
             preparation_result.map_or(0.0, |res| res.time_total + self.executor.time_overhead());
 
@@ -954,7 +954,7 @@ impl<'a> BenchmarkRunner<'a> {
             return Ok(());
         }
 
-        let conclusion_result = self.run_conclusion(BenchmarkIteration::Benchmark(0))?;
+        let conclusion_result = self.run_conclusion(BenchmarkIteration::Benchmark(0).hook())?;
         let conclusion_overhead =
             conclusion_result.map_or(0.0, |res| res.time_total + self.executor.time_overhead());
 
@@ -1022,7 +1022,7 @@ impl<'a> BenchmarkRunner<'a> {
     pub fn run_timed_iteration(&mut self, iteration: u64) -> Result<()> {
         self.cool_down();
         let run = crate::run_id::enter(self.concurrency());
-        self.run_preparation(BenchmarkIteration::Benchmark(iteration))?;
+        self.run_preparation(BenchmarkIteration::Benchmark(iteration).hook())?;
 
         self.begin_attribution();
         if let Some(sampler) = self.energy_sampler.as_mut() {
@@ -1049,7 +1049,7 @@ impl<'a> BenchmarkRunner<'a> {
 
         self.record_run(res, status, energy, iteration, run.ids())?;
 
-        self.run_conclusion(BenchmarkIteration::Benchmark(iteration))?;
+        self.run_conclusion(BenchmarkIteration::Benchmark(iteration).hook())?;
 
         Ok(())
     }

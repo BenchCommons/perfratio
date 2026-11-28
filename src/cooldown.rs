@@ -85,18 +85,20 @@ pub fn wait(cooldown: Cooldown, root: &Path, timeout: Duration) -> Outcome {
         }
         Cooldown::UntilTemp(target) => {
             let started = Instant::now();
+            let mut polled = false;
             loop {
                 let Some(now) = crate::thermal::max_temperature(root) else {
                     return Outcome::NoSensor;
                 };
                 if now <= target {
-                    let waited = started.elapsed();
-                    return if waited < Duration::from_millis(1) {
-                        Outcome::Ready
+                    // cool at the first read: nothing was waited for, however slow the read was
+                    return if polled {
+                        Outcome::Waited(started.elapsed())
                     } else {
-                        Outcome::Waited(waited)
+                        Outcome::Ready
                     };
                 }
+                polled = true;
                 if started.elapsed() >= timeout {
                     return Outcome::GaveUp {
                         celsius: now,

@@ -67,6 +67,40 @@ fn plugin_metrics_are_exported_per_run_with_descriptors() {
 }
 
 #[test]
+fn prepare_and_conclude_are_not_bracketed_by_the_plugin() {
+    let plugin = example_collector();
+    let document = export(
+        &mut perfratio(),
+        &[
+            "--runs=4",
+            "--warmup=2",
+            "-N",
+            "--prepare",
+            "true",
+            "--conclude",
+            "true",
+            "--collector-plugin",
+            plugin.to_str().unwrap(),
+            "true",
+        ],
+    );
+    let result = &document["results"][0];
+    // the example plugin counts its `start` requests: one cycle per timed run
+    assert_eq!(
+        result["collector_metrics"]["example.runs"],
+        serde_json::json!([1.0, 2.0, 3.0, 4.0])
+    );
+    assert_eq!(
+        result["collector_metrics"]["example.elapsed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(result["times"].as_array().unwrap().len(), 4);
+}
+
+#[test]
 fn a_plugin_that_breaks_the_protocol_fails_the_benchmark() {
     let plugin = example_collector();
     for (mode, message) in [
@@ -96,22 +130,27 @@ fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
     let base = dir.path().join("base.json");
     let export_path = dir.path().join("out.json");
     let verdict = dir.path().join("verdict.json");
+    let signal = dir.path().join("cleanup-started");
+    // Windows splits the command line with double quotes, other platforms like a POSIX shell
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     perfratio()
-        .args(["--debug-mode", "--runs=1", "-n", "app", "sleep 0.01"])
+        // the simulated baseline takes 1 s, so a slow host cannot push the real run over the budget
+        .args(["--debug-mode", "--runs=1", "-n", "app", "sleep 1"])
         .arg("--export-json")
         .arg(&base)
         .assert()
         .success();
-    // One run: the late line follows the only `read`. `--cleanup` keeps perfratio busy after
-    // it, so the line arrives between the last reply and `shutdown`. The budget passes, so the
-    // compare section is exported and the exit code comes from the plugin alone.
+    // One run: the late line follows the only `read`. `--cleanup` signals the plugin and keeps
+    // perfratio busy after it, so the line arrives between the last reply and `shutdown`. The
+    // budget passes, so the compare section is exported and the exit code comes from the plugin alone.
     perfratio()
         .env("EXAMPLE_COLLECTOR_MODE", "late_line")
+        .env("EXAMPLE_COLLECTOR_LATE_AFTER", &signal)
         .args(["-N", "--runs=1", "-n", "app", "--collector-plugin"])
         .arg(&plugin)
         .args([
             "--cleanup",
-            "sleep 0.3",
+            &format!("{q}{}{q} signal", plugin.display(), q = quote),
             "--fail-if-regressed=1000%",
             "--compare",
         ])
