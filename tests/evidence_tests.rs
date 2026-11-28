@@ -338,18 +338,14 @@ fn a_planted_symlink_is_not_followed() {
     assert!(stderr.contains("'results.json'"), "{stderr}");
     assert!(!stderr.contains("ok       results.json"));
 
-    // writing a bundle over a planted symlink replaces the link and leaves the target alone
-    let victim = tmp.path().join("victim.txt");
-    fs::write(&victim, "keep").unwrap();
-    let dir2 = tmp.path().join("b2");
-    fs::create_dir(&dir2).unwrap();
-    std::os::unix::fs::symlink(&victim, dir2.join("results.json")).unwrap();
-    perfratio::evidence::write(&dir2, b"{}").unwrap();
-    assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
-    assert!(!fs::symlink_metadata(dir2.join("results.json"))
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    // a symlink planted as the destination is refused and its target left alone
+    let victim = tmp.path().join("victim");
+    fs::create_dir(&victim).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    assert!(perfratio::evidence::prepare(&link).is_err());
+    assert!(perfratio::evidence::write(&link, b"{}").is_err());
+    assert_eq!(fs::read_dir(&victim).unwrap().count(), 0);
 }
 
 #[cfg(unix)]
@@ -365,19 +361,30 @@ fn files_are_written_through_a_temporary_and_none_is_left() {
         "{names:?}"
     );
 
-    // a failed write (target is a non-empty directory) removes its temporary file
+    // a failed publish (non-empty destination) leaves no staging directory
     let dir2 = _tmp.path().join("b3");
-    fs::create_dir_all(dir2.join("results.json")).unwrap();
-    fs::write(dir2.join("results.json").join("x"), "x").unwrap();
+    fs::create_dir_all(&dir2).unwrap();
+    fs::write(dir2.join("x"), "x").unwrap();
     assert!(perfratio::evidence::write(&dir2, b"{}").is_err());
-    let left: Vec<String> = fs::read_dir(&dir2)
+    let left: Vec<String> = fs::read_dir(_tmp.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert!(
-        !left.iter().any(|n| n.contains("perfratio-tmp")),
-        "{left:?}"
-    );
+    assert!(!left.iter().any(|n| n.contains("staging")), "{left:?}");
+    assert_eq!(fs::read_to_string(dir2.join("x")).unwrap(), "x");
+}
+
+#[test]
+fn a_successful_run_leaves_only_the_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("bundle");
+    bundle(&dir, &[]);
+    verify(&dir).success();
+    let names: Vec<String> = fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["bundle"]);
 }
 
 #[test]
@@ -437,4 +444,21 @@ fn redact_command_line_reaches_the_bundle() {
     assert!(!argv.contains("hunter2"), "{argv}");
     assert!(argv.contains("[redacted]"), "{argv}");
     verify(&dir).success();
+}
+
+#[test]
+fn the_working_directory_and_its_ancestors_are_refused_before_measuring() {
+    let (_root, dir) = fresh();
+    let inner = dir.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    for (cwd, target) in [(&dir, "."), (&inner, ".."), (&inner, "../.")] {
+        perfratio()
+            .current_dir(cwd)
+            .arg("--debug-mode")
+            .args(["--runs", "3", "--evidence", target, "sleep 0.1"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("current working directory"));
+    }
+    assert!(inner.is_dir(), "the directory was replaced");
 }
