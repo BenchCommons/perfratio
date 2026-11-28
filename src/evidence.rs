@@ -167,6 +167,7 @@ pub fn bundle_files(results_json: &[u8]) -> Result<Vec<(&'static str, Vec<u8>)>>
 /// beside it and published by one rename (#446). Missing parents are created, and a staging
 /// directory is created and removed as a probe, so an unwritable location fails now.
 pub fn prepare(dir: &Path) -> Result<()> {
+    check_not_cwd_or_mountpoint(dir)?;
     check_destination(dir)?;
     let dir = absolute(dir)?;
     let probe = Staging::create(&dir).with_context(|| {
@@ -192,6 +193,40 @@ fn check_destination(dir: &Path) -> Result<()> {
                 "The evidence directory '{}' is not empty: perfratio never overwrites a bundle",
                 dir.display()
             );
+        }
+    }
+    Ok(())
+}
+
+/// Publication replaces `dir` by a rename, which would swap the inode of the working directory
+/// (or of a directory above it) and cannot replace a mountpoint. Refuse both before measuring.
+fn check_not_cwd_or_mountpoint(dir: &Path) -> Result<()> {
+    // An absent destination is created by the rename: it is neither the cwd nor a mountpoint.
+    let Ok(canonical) = dir.canonicalize() else {
+        return Ok(());
+    };
+    if let Ok(cwd) = std::env::current_dir().and_then(|c| c.canonicalize()) {
+        if cwd.starts_with(&canonical) {
+            bail!(
+                "The evidence directory '{}' is the current working directory or one of its \
+                 ancestors: publishing the bundle would replace it. Give a new or empty \
+                 directory that does not contain the working directory",
+                dir.display()
+            );
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(parent) = canonical.parent() {
+            if fs::metadata(&canonical)?.dev() != fs::metadata(parent)?.dev() {
+                bail!(
+                    "The evidence directory '{}' is a mountpoint: it cannot be replaced by \
+                     the staged bundle. Give a directory inside it, or a path that is not a \
+                     mountpoint",
+                    dir.display()
+                );
+            }
         }
     }
     Ok(())
@@ -649,6 +684,41 @@ mod tests {
         prepare(&dir).unwrap();
         assert!(!dir.exists());
         assert!(leftovers(&root.path().join("a")).is_empty());
+    }
+
+    #[test]
+    fn prepare_refuses_the_cwd_and_its_ancestors() {
+        // the test process cwd is the crate root: it is itself, and its parent is an ancestor
+        let cwd = std::env::current_dir().unwrap();
+        for dir in [
+            cwd.clone(),
+            cwd.join("."),
+            cwd.parent().unwrap().to_path_buf(),
+        ] {
+            let err = prepare(&dir).unwrap_err().to_string();
+            assert!(err.contains("current working directory"), "{err}");
+        }
+    }
+
+    #[test]
+    fn prepare_accepts_an_empty_directory_that_is_not_an_ancestor_of_the_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("empty");
+        fs::create_dir(&dir).unwrap();
+        prepare(&dir).unwrap();
+        assert!(dir.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepare_refuses_a_mountpoint() {
+        // /dev/shm is a tmpfs mounted below /dev; it is empty only by luck, so skip otherwise
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir() || fs::read_dir(shm).map_or(true, |mut d| d.next().is_some()) {
+            return;
+        }
+        let err = prepare(shm).unwrap_err().to_string();
+        assert!(err.contains("mountpoint"), "{err}");
     }
 
     #[test]

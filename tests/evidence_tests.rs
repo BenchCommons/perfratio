@@ -445,3 +445,20 @@ fn redact_command_line_reaches_the_bundle() {
     assert!(argv.contains("[redacted]"), "{argv}");
     verify(&dir).success();
 }
+
+#[test]
+fn the_working_directory_and_its_ancestors_are_refused_before_measuring() {
+    let (_root, dir) = fresh();
+    let inner = dir.join("inner");
+    fs::create_dir_all(&inner).unwrap();
+    for (cwd, target) in [(&dir, "."), (&inner, ".."), (&inner, "../.")] {
+        perfratio()
+            .current_dir(cwd)
+            .arg("--debug-mode")
+            .args(["--runs", "3", "--evidence", target, "sleep 0.1"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("current working directory"));
+    }
+    assert!(inner.is_dir(), "the directory was replaced");
+}
