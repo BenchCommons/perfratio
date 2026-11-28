@@ -90,6 +90,60 @@ fn a_plugin_that_breaks_the_protocol_fails_the_benchmark() {
 }
 
 #[test]
+fn a_line_after_the_last_reply_keeps_the_results_and_sets_exit_code_1() {
+    let plugin = example_collector();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("base.json");
+    let export_path = dir.path().join("out.json");
+    let verdict = dir.path().join("verdict.json");
+    perfratio()
+        .args(["--debug-mode", "--runs=1", "-n", "app", "sleep 0.01"])
+        .arg("--export-json")
+        .arg(&base)
+        .assert()
+        .success();
+    // One run: the late line follows the only `read`. `--cleanup` keeps perfratio busy after
+    // it, so the line arrives between the last reply and `shutdown`. The budget passes, so the
+    // compare section is exported and the exit code comes from the plugin alone.
+    perfratio()
+        .env("EXAMPLE_COLLECTOR_MODE", "late_line")
+        .args(["-N", "--runs=1", "-n", "app", "--collector-plugin"])
+        .arg(&plugin)
+        .args([
+            "--cleanup",
+            "sleep 0.3",
+            "--fail-if-regressed=1000%",
+            "--compare",
+        ])
+        .arg(&base)
+        .arg("--export-json")
+        .arg(&export_path)
+        .arg("--verdict-json")
+        .arg(&verdict)
+        .arg("sleep 0.01")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("before 'shutdown'"));
+    let document: Value = serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap())
+        .expect("the export is complete");
+    let result = &document["results"][0];
+    assert_eq!(
+        result["collector_metrics"]["example.elapsed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        document["perfratio"]["compare"]["budgets"][0]["verdict"],
+        "pass"
+    );
+    let verdict: Value = serde_json::from_str(&std::fs::read_to_string(&verdict).unwrap())
+        .expect("the verdict is written");
+    assert!(verdict.is_object());
+}
+
+#[test]
 fn a_missing_plugin_is_an_error() {
     perfratio()
         .args([

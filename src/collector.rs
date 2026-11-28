@@ -48,7 +48,8 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time a plugin has to answer any other request.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long perfratio waits for a second line after a reply, and before `shutdown`. Anything
-/// that arrives in this window answers no request. The wait is outside the timed interval.
+/// that arrives in this window answers no request. The wait is outside the timed interval,
+/// except after `start`, where there is none (the window of the plugin is open).
 pub const DRAIN_TIMEOUT: Duration = Duration::from_millis(10);
 
 /// What the descriptor of a collector metric says.
@@ -317,6 +318,8 @@ pub struct Session {
     stdin: Option<ChildStdin>,
     replies: Receiver<Line>,
     state: State,
+    /// How long to wait for a stray line after a reply and before `shutdown`.
+    drain: Duration,
 }
 
 impl Session {
@@ -346,9 +349,10 @@ impl Session {
             stdin,
             replies,
             state: State::Idle,
+            drain: DRAIN_TIMEOUT,
         };
         session.send(&json!({"type": "hello", "protocol": PROTOCOL_VERSION}))?;
-        let line = session.receive(HELLO_TIMEOUT)?;
+        let line = session.receive(HELLO_TIMEOUT, true)?;
         let (name, metrics) =
             parse_hello(&line).with_context(|| format!("collector plugin {path:?}"))?;
         session.name = name;
@@ -433,7 +437,7 @@ impl Session {
     }
 
     /// Reads the one reply of the request in flight, then checks that nothing follows it.
-    fn receive(&mut self, timeout: Duration) -> Result<String> {
+    fn receive(&mut self, timeout: Duration, drain: bool) -> Result<String> {
         let State::Awaiting(kind) = self.state else {
             bail!(
                 "no request is in flight to the collector plugin {:?}",
@@ -468,13 +472,17 @@ impl Session {
         self.state = State::Idle;
         // A second line is a duplicate reply. It also exposes a stray line that was read as the
         // reply of this request: the real reply then follows it.
-        self.reject_unsolicited(DRAIN_TIMEOUT, &format!("after the '{kind}' reply"))?;
+        // `start` skips it: the plugin is measuring from the moment it replies, so the wait
+        // would fall inside the measured interval. The check before the next request covers it.
+        if drain {
+            self.reject_unsolicited(self.drain, &format!("after the '{kind}' reply"))?;
+        }
         Ok(line)
     }
 
     fn request_ok(&mut self, kind: &str, run: u64) -> Result<()> {
         self.send(&json!({"type": kind, "run": run}))?;
-        let line = self.receive(REPLY_TIMEOUT)?;
+        let line = self.receive(REPLY_TIMEOUT, kind != "start")?;
         let value: Value = serde_json::from_str(&line)
             .with_context(|| format!("malformed '{kind}' reply from '{}'", self.name))?;
         check_reply_type(&value, "ok").with_context(|| format!("collector '{}'", self.name))
@@ -491,7 +499,7 @@ impl Session {
     /// Reads the metrics of the run that was stopped.
     pub fn read_run(&mut self, run: u64) -> Result<BTreeMap<String, f64>> {
         self.send(&json!({"type": "read", "run": run}))?;
-        let line = self.receive(REPLY_TIMEOUT)?;
+        let line = self.receive(REPLY_TIMEOUT, true)?;
         parse_metrics(&line, &self.metrics).with_context(|| format!("collector '{}'", self.name))
     }
 }
@@ -501,7 +509,7 @@ impl Session {
     /// Never waits more than about [`DRAIN_TIMEOUT`] + 0.5 s.
     fn close(&mut self) -> Result<()> {
         let verdict = if self.state == State::Idle {
-            self.reject_unsolicited(DRAIN_TIMEOUT, "before 'shutdown'")
+            self.reject_unsolicited(self.drain, "before 'shutdown'")
         } else {
             Ok(())
         };
@@ -685,6 +693,7 @@ mod tests {
             stdin,
             replies,
             state: State::Idle,
+            drain: DRAIN_TIMEOUT,
         };
         std::thread::sleep(Duration::from_millis(200));
         let error = session.start_run(0).unwrap_err().to_string();
@@ -711,6 +720,8 @@ mod tests {
             stdin,
             replies,
             state: State::Idle,
+            // far wider than any scheduling delay in the tests; they never wait it out
+            drain: Duration::from_secs(2),
         };
         (session, sender)
     }
@@ -747,11 +758,24 @@ mod tests {
         let (mut session, sender) = manual_session();
         // the stray line is read as the reply; the real reply behind it exposes it
         answer_later(sender, vec![r#"{"type":"ok"}"#, r#"{"type":"ok"}"#]);
-        let error = session.start_run(0).unwrap_err().to_string();
+        let error = session.stop_run(0).unwrap_err().to_string();
         assert!(error.contains("answers no request"), "{error}");
-        assert!(error.contains("after the 'start' reply"), "{error}");
+        assert!(error.contains("after the 'stop' reply"), "{error}");
         assert_eq!(session.state, State::Closed);
-        assert!(session.start_run(1).is_err());
+        assert!(session.stop_run(1).is_err());
+    }
+
+    #[test]
+    fn start_does_not_wait_after_its_reply() {
+        let (mut session, sender) = manual_session();
+        // the drain is 2 s: a wait after `start` would show in the elapsed time
+        answer_later(sender, vec![r#"{"type":"ok"}"#, r#"{"type":"ok"}"#]);
+        let started = std::time::Instant::now();
+        session.start_run(0).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // the extra line is caught by the check before the next request
+        let error = session.stop_run(0).unwrap_err().to_string();
+        assert!(error.contains("answers no request"), "{error}");
     }
 
     #[test]

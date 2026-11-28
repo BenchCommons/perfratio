@@ -47,19 +47,37 @@ and stops the benchmark with a message that names the plugin, the point of detec
 of the line, escaped and cut to 80 characters (#22, L2). Detection points:
 
 - before each `start`, `stop` and `read`: a line already waiting;
-- after each reply, for `DRAIN_TIMEOUT` (10 ms, outside the timed interval): a duplicate reply, or
-  a stray line that was read as the reply, since the real reply then follows it;
-- before `shutdown`, for the same 10 ms: a line after the last reply. `collector::shutdown()`
-  returns this as an error, so the benchmark fails;
+- after the replies to `hello`, `stop` and `read`, for `DRAIN_TIMEOUT` (10 ms, outside the timed
+  interval): a duplicate reply, or a stray line that was read as the reply, since the real reply
+  then follows it;
+- not after the `start` reply: the plugin measures from the moment it replies, so a 10 ms wait
+  there would fall inside its start-to-stop window and add 10 ms to every interval it reports
+  (measured with the example plugin and `sleep 0.02`: `example.elapsed` 37 to 43 ms with the
+  wait, 25 to 29 ms without it, against a wall time of 25 to 28.5 ms). A second line after the
+  `start` reply is caught by the check before `stop`;
+- before `shutdown`, for the same 10 ms: a line after the last reply (see below);
 - a reply of the wrong `type` fails in the validators; an `error` reply fails with its message.
+
+`collector::shutdown()` runs at the end of `main`, after the summary, the JSON export, the
+comparison, `--export-diff-markdown`, `--verdict-json` and the budget evaluation. A line after the
+last reply is printed as an error and the process exits with code 1, but every file above is
+already written and complete: the runs it concerns were valid. The other exit codes take
+precedence, because they say more about the results: 3 (budget or regression), 5
+(`--fail-on-quality`), 6 (`--below-floor=fail`) and 130 (interrupt).
+
+What the plugin still sees inside its window: the `start` reply travelling back to perfratio
+and the spawn of the command, at the start; the `stop` request travelling to the plugin after
+the command exited, at the end. Both are pipe round trips with no wait, about 0.1 to 0.2 ms
+together on the measurement above; a plugin that needs less should timestamp the command's own
+events instead.
 
 The reply queue stays bounded (`sync_channel(8)`), and `shutdown` waits at most 10 ms for a line
 and 0.5 s for the plugin to exit, then kills it, so it cannot hang.
 
 Protocol 1 has no request id in replies, so a reply is tied to its request by order and `type`
 only. A plugin that is slower than `DRAIN_TIMEOUT` with a stray line is still caught by the check
-before the next request or by `shutdown`; a stray line followed by a reply later than 10 ms can
-shift one reply. Ids would change the reply format: that is protocol 2, negotiated by the
+before the next request or by `shutdown`; a stray line followed by a reply later than 10 ms, or
+any stray line followed by the `start` reply, can shift one reply until the next check. Ids would change the reply format: that is protocol 2, negotiated by the
 `protocol` field of `hello` (a plugin of another version is rejected), and is not part of this
 change.
 
@@ -135,13 +153,17 @@ It reports the time between `start` and `stop` as `elapsed` and counts runs. Wit
 `EXAMPLE_COLLECTOR_MODE` it misbehaves on purpose for the tests.
 
 ## Tests
-- `src/collector.rs`: `hello` and `metrics` validation, line limit, the state machine (valid exchange, stray line, duplicate reply, line after the last reply, wrong
-  type, `shutdown` with a noisy plugin).
+- `src/collector.rs`: `hello` and `metrics` validation, line limit, the state machine (valid
+  exchange, stray line, duplicate reply, no wait after `start`, line after the last reply, wrong
+  type, `shutdown` with a noisy plugin). The sessions of these tests use a 2 s drain window and
+  feed their lines 30 ms after the request, so a line is either in the window by a wide margin
+  or, for the no-wait test, the 2 s wait would show in the elapsed time.
 - `fuzz/fuzz_targets/`: `verify_evidence_manifest`, `collector_replies`, `numa_maps` and
   `membw_format` (cargo-fuzz).
 - `tests/collector_tests.rs`: a full run against the example plugin (values per run, none for
-  warmup, descriptors), six protocol violations (including a second line after the `read` reply), a missing plugin, rejection with
-  `--concurrency` and `--jobs`.
+  warmup, descriptors), seven protocol violations (including a second line after the `read`
+  reply), a line after the last reply (export, budget and `--verdict-json` complete, exit code 1),
+  a missing plugin, rejection with `--concurrency` and `--jobs`.
 - `tests/json_schema_tests.rs`: the export with a plugin validates against the strict schema.
 - `tests/metric_descriptor_tests.rs`: the new result keys are covered by the registry.
 

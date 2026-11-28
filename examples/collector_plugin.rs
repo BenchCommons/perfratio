@@ -6,7 +6,8 @@
 //!
 //! The variable `EXAMPLE_COLLECTOR_MODE` makes it misbehave, so that the tests can check how
 //! perfratio reacts: `bad_hello`, `undeclared`, `error`, `exit_at_start`, `nan`, `unsolicited`,
-//! `unsolicited_read` (a second line after the `read` reply).
+//! `unsolicited_read` (a second line with the `read` reply), `late_line` (a second line 100 ms
+//! after the `read` reply, which is after perfratio stopped waiting for one).
 //!
 //! ```text
 //! cargo build --example collector_plugin
@@ -83,6 +84,11 @@ fn main() {
             .is_err()
         {
             return;
+        }
+        if mode == "late_line" && request["type"] == "read" {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = writeln!(stdout, "{}", json!({"type": "ok"}));
+            let _ = stdout.flush();
         }
     }
 }
