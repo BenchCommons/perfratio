@@ -31,6 +31,12 @@ is always the requester; the plugin answers each request with exactly one line.
 | `{"type":"read","run":N}` | `{"type":"metrics","values":{"energy":1.5}}` |
 | `{"type":"shutdown"}` | none; perfratio then closes stdin and the plugin exits |
 
+A line that answers no request is a protocol error: the plugin sends exactly one line per
+request and nothing else. perfratio checks for waiting lines before it sends each request
+(`start`, `stop`, `read`). On a waiting line it kills the plugin, ends the session and stops the
+benchmark with a message that names the plugin and shows the start of the line, escaped and cut
+to 80 characters (#22, L2).
+
 Any request may be answered with `{"type":"error","message":"..."}`. Replies other than `hello`
 arrive within 5 s.
 
@@ -76,6 +82,7 @@ speaks another version is rejected.
   The messages carry only the protocol version and the run number.
 - A plugin is stopped when perfratio ends (`shutdown`, then stdin is closed, then it is killed
   after 0.5 s).
+- Protocol check window: a line that arrives between the check for unsolicited output and the send of a request is read as the answer and shifts onto the next request. An extra line after the last answer, before `shutdown`, is not detected.
 
 ### JSON export (`schemaVersion` 1.44)
 Additive; files without the keys are unchanged and import as before.
@@ -103,7 +110,9 @@ It reports the time between `start` and `stop` as `elapsed` and counts runs. Wit
 `EXAMPLE_COLLECTOR_MODE` it misbehaves on purpose for the tests.
 
 ## Tests
-- `src/collector.rs`: `hello` and `metrics` validation, line limit.
+- `src/collector.rs`: `hello` and `metrics` validation, line limit, a waiting line is rejected.
+- `fuzz/fuzz_targets/`: `verify_evidence_manifest`, `collector_replies`, `numa_maps` and
+  `membw_format` (cargo-fuzz).
 - `tests/collector_tests.rs`: a full run against the example plugin (values per run, none for
   warmup, descriptors), five protocol violations, a missing plugin, rejection with
   `--concurrency` and `--jobs`.

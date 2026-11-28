@@ -297,7 +297,7 @@ Not fixed, and why. None needs a fix before #22 is closed if each gets its own i
 |---|---|
 | M3 recommendation 3 (table-driven `redact_power_meter`) | Refactor only; recommendation 2 was fixed in #444 |
 | L1 temp directory plus `rename` | Changes how the bundle is written; small gain (attacker already runs as the user) |
-| L2 unsolicited line as protocol error | Behavior change of the plugin protocol; memory is already bounded |
+| L2 unsolicited line as protocol error | **Done in #442**: a line that answers no request ends the session |
 | L4 `dlopen` by soname | Needs NVIDIA/AMD hardware to test the path order |
 | L5 PID reuse window in `--membw` | Wrong placement data only; needs NUMA hardware |
 | L6 removing the stale verdict file at start | Run id and `started_at` were added in #444; removal at start is not done |
@@ -342,6 +342,6 @@ Not fixed, and why. None needs a fix before #22 is closed if each gets its own i
 | Item | Where to track |
 |---|---|
 | M1 to M4, L1, L4, L6 to L9 (master) | new issues after review of this document |
-| L2, L3 (PR #403), L5 (PR #404), M4 `src/persistent.rs` (PR #399) | comments on those PRs |
-| Fuzz targets for `--verify-evidence`, collector replies, `parse_numa_maps`, `parse_format` | extend `fuzz/` |
+| L3 (PR #403), L5 (PR #404), M4 `src/persistent.rs` (PR #399) | comments on those PRs |
+| Fuzz targets for `--verify-evidence`, collector replies, `parse_numa_maps`, `parse_format` | **Done in #442**: `fuzz/fuzz_targets/` |
 | Windows: `unsafe` review and `windows_timer.rs` panics, `winget` identifier | unchanged from `docs/specs/security-review-1.0.md` |
