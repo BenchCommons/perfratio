@@ -1449,7 +1449,7 @@ pub fn build_command() -> Command {
                      '--evidence' bundle, which copies it) replace by \"[redacted]\" the value of \
                      '--setup', '--prepare', '--conclude' and '--cleanup', the value of a '--meta' \
                      whose key names a secret (also with '--no-redact-meta'), and every argument \
-                     of the benchmarked commands (only the program word is kept). The commands \
+                     of the benchmarked commands (only the program word is kept, after any leading NAME=value, which is redacted). The commands \
                      stay as typed in 'results[].command', which '--compare' matches on, so \
                      keep secrets out of them in any case. Without this option the command line is exported as typed.",
                 ),

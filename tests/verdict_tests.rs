@@ -314,6 +314,16 @@ fn the_verdict_has_a_run_identity_and_the_baseline_file_name() {
     assert_ne!(first["run_id"], second["run_id"]);
     let started = first["started_at"].as_str().unwrap();
     assert!(started.ends_with('Z') && started.len() == 20, "{started}");
-    // the baseline is a path inside a temporary directory; only its file name is kept
-    assert_eq!(first["baseline"], "baseline.json");
+    // 1.0 meaning kept: `baseline` is the path as given; `baseline_file` is the name only
+    assert_eq!(first["baseline_file"], "baseline.json");
+    let path = first["baseline"].as_str().unwrap();
+    assert!(path.ends_with("baseline.json") && path.len() > "baseline.json".len());
+}
+
+#[test]
+fn redact_command_line_reduces_baseline_to_the_file_name() {
+    let (doc, assert) = verdict(SAME_APP, SAME_OTHER, &["--redact-command-line"]);
+    assert.success();
+    assert_eq!(doc["baseline"], "baseline.json");
+    assert_eq!(doc["baseline_file"], "baseline.json");
 }

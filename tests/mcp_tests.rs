@@ -236,6 +236,7 @@ fn compare_two_exports_gives_a_verdict() {
     assert_eq!(out[0]["result"]["isError"], Value::Null, "{out:?}");
     assert_eq!(v["verdictVersion"], "1.1");
     assert_eq!(v["baseline"], "base.json");
+    assert_eq!(v["baseline_file"], "base.json");
     assert!(!v["run_id"].as_str().unwrap().is_empty());
     assert!(v["started_at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(v["verdict"], "trade_off");

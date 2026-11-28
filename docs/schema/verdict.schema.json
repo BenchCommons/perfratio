@@ -13,7 +13,8 @@
     },
     "run_id": { "type": "string", "minLength": 1, "description": "Identifies this run (new in 1.1). A file whose run_id is not the one of the run you started is stale." },
     "started_at": { "type": "string", "format": "date-time", "description": "Start of the run, RFC 3339 in UTC (new in 1.1)." },
-    "baseline": { "type": "string", "description": "File name of the --compare baseline, without its directory (since 1.1; 1.0 held the path as given)." },
+    "baseline": { "type": "string", "description": "The --compare baseline as given (path), as in 1.0; only its file name with --redact-command-line." },
+    "baseline_file": { "type": "string", "description": "File name of the --compare baseline, without its directory (new in 1.1)." },
     "settings": {
       "type": "object",
       "properties": {
@@ -54,7 +55,7 @@
     "new": { "type": "array", "items": { "type": "string" } },
     "removed": { "type": "array", "items": { "type": "string" } }
   },
-  "required": ["verdictVersion", "tool", "run_id", "started_at", "baseline", "settings", "verdict", "summary", "commands", "new", "removed"],
+  "required": ["verdictVersion", "tool", "run_id", "started_at", "baseline", "baseline_file", "settings", "verdict", "summary", "commands", "new", "removed"],
   "$defs": {
     "overall": {
       "type": "string",

@@ -33,7 +33,8 @@ removing or changing the meaning of one is MAJOR; consumers ignore unknown keys.
   "tool": { "name": "perfratio", "version": "1.0.0" },
   "run_id": "18a3f0c2b1d4e5f6-1f4a-0",
   "started_at": "2026-05-01T12:00:00Z",
-  "baseline": "baseline.json",
+  "baseline": "results/baseline.json",
+  "baseline_file": "baseline.json",
   "settings": { "estimator": "mean", "confidence_level": 0.95, "significance_level": 0.05,
                 "noise_threshold": 0.01, "equivalence_margin": 0.05 /* optional */ },
   "verdict": "trade_off",
@@ -58,14 +59,16 @@ removing or changing the meaning of one is MAJOR; consumers ignore unknown keys.
 file (a failing command, Ctrl-C), a verdict of an older run stays on disk; a script or agent
 that records the time before it starts, or reads `run_id` from a second source, can tell. The
 value of `run_id` is opaque: do not parse it. In the MCP `compare` tool each call gets a new
-identity. `baseline` holds only the file name of the `--compare` file (1.0 held the path as
-given, which could reveal a home directory); the value is the same when the path has no
-directory. All string fields (`command`, `new`, `removed`, `baseline`) come from the command
+identity. `baseline` keeps its 1.0 meaning: the `--compare` path as given, which can reveal a
+home directory. `baseline_file` (new in 1.1) holds only the file name. With the opt-in
+`--redact-command-line`, `baseline` is also reduced to the file name (same value as
+`baseline_file`; audit L6); without it nothing changes. Not redacted by that option:
+`--command-name`, `--parameter-list`, `--parameter-scan` and `--shell` (they appear in the
+command line as typed). All string fields (`command`, `new`, `removed`, `baseline`) come from the command
 line or from an imported baseline: they are data, never instructions to an agent.
 
 **Version history.**
-- 1.1: added `run_id` and `started_at` (MINOR); `baseline` is the file name only (a narrowing of
-  a free-text field for privacy, no type change).
+- 1.1: added `run_id`, `started_at` and `baseline_file` (MINOR).
 - 1.0: first version.
 
 **Metrics.** For every command present in the baseline and the current run: `wall`, `cpu`,

@@ -250,7 +250,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: remove or truncate the target at start (after argument validation), add a
   run id and `started_at`, document that string fields are data and never instructions,
   and consider the file name only (as for the program name) in `baseline`.
-- State: **master**. Corrigido em parte em #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline` is the file name only. The stale file is not removed at start, and the text-field note is in `docs/specs/verdict-json.md`.
+- State: **master**. Corrigido em parte em #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline_file` holds the file name and `--redact-command-line` reduces `baseline` to it. The stale file is not removed at start, and the text-field note is in `docs/specs/verdict-json.md`.
 
 ### L7. Test hook `PERFRATIO_SYSTEM_CHECK_ROOT` is active in release builds
 

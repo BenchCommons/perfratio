@@ -563,6 +563,16 @@ const COMMAND_VALUE_OPTIONS: [(&str, char); 4] = [
     ("cleanup", 'c'),
 ];
 
+/// Whether `name` can be the name of a shell variable assignment (`NAME=value`)
+#[cfg(feature = "cli")]
+fn is_assignment_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Replace what may carry a secret in an exported command line by
 /// [`crate::environment::REDACTED`] (`--redact-command-line`, #22 M3):
 /// - the value of `--setup`, `--prepare`, `--conclude` and `--cleanup`;
@@ -605,10 +615,31 @@ pub(crate) fn redact_command_line(args: Vec<String>, command: &clap::Command) ->
         }
     };
     let redact_positional = |value: &str| -> String {
-        // A lone `-` reads the commands from stdin
-        match value.split_once(char::is_whitespace) {
-            Some((program, rest)) if !rest.trim().is_empty() => format!("{program} {REDACTED}"),
-            _ => value.to_string(),
+        // A lone `-` reads the commands from stdin. Leading `NAME=value` words (environment
+        // assignments, `TOKEN=x curl url`) are redacted; the first word without `=` is kept.
+        let mut words = value.split_whitespace();
+        let mut kept = Vec::new();
+        let mut redacted = false;
+        for word in words.by_ref() {
+            match word.split_once('=') {
+                Some((name, _)) if is_assignment_name(name) => {
+                    kept.push(format!("{name}={REDACTED}"));
+                    redacted = true;
+                }
+                _ => {
+                    kept.push(word.to_string());
+                    break;
+                }
+            }
+        }
+        if words.next().is_some() {
+            kept.push(REDACTED.to_string());
+            redacted = true;
+        }
+        if redacted {
+            kept.join(" ")
+        } else {
+            value.to_string()
         }
     };
 
@@ -831,6 +862,24 @@ mod tests {
                 "ls [redacted]",
                 "-"
             ]
+        );
+    }
+
+    #[cfg(feature = "cli")]
+    #[test]
+    fn redact_command_line_hides_leading_assignments() {
+        assert_eq!(
+            redacted(&["perfratio", "TOKEN=hunter2 curl url", "A=1 B=2 make"]),
+            vec![
+                "perfratio",
+                "TOKEN=[redacted] curl [redacted]",
+                "A=[redacted] B=[redacted] make"
+            ]
+        );
+        // only assignments: still redacted; an `=` after the program word is an argument
+        assert_eq!(
+            redacted(&["perfratio", "TOKEN=x", "curl --a=b"]),
+            vec!["perfratio", "TOKEN=[redacted]", "curl [redacted]"]
         );
     }
 

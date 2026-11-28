@@ -172,8 +172,11 @@ pub struct Document {
     pub run_id: String,
     /// Start of the run, RFC 3339 in UTC (new in 1.1, #22)
     pub started_at: String,
-    /// File name of the `--compare` baseline, without its directory (1.1)
+    /// The `--compare` baseline as given (path), as in 1.0; only its file name with
+    /// `--redact-command-line`
     pub baseline: String,
+    /// File name of the `--compare` baseline, without its directory (new in 1.1)
+    pub baseline_file: String,
     pub settings: Settings,
     /// Worst-case combination over the commands: `trade_off` if any metric improved and any
     /// regressed (in the same or in different commands)
@@ -376,18 +379,24 @@ pub fn build(
         comparison,
         budgets,
         baseline_path,
+        false,
         settings,
     )
 }
 
-/// Build the document for a run that started with `identity`.
+/// Build the document for a run that started with `identity`. With `redact_baseline`
+/// (`--redact-command-line`) `baseline` holds the file name instead of the path.
 pub fn build_with(
     identity: RunIdentity,
     comparison: &Comparison<'_>,
     budgets: Option<&Report>,
     baseline_path: &str,
+    redact_baseline: bool,
     settings: &StatSettings,
 ) -> Document {
+    let baseline_file = std::path::Path::new(baseline_path)
+        .file_name()
+        .map_or_else(|| baseline_path.to_string(), |n| n.to_string_lossy().into());
     let mut commands = Vec::with_capacity(comparison.deltas.len());
     for delta in &comparison.deltas {
         let metrics: Vec<MetricVerdict> = metrics_of(delta)
@@ -444,9 +453,12 @@ pub fn build_with(
         },
         run_id: identity.run_id,
         started_at: identity.started_at,
-        baseline: std::path::Path::new(baseline_path)
-            .file_name()
-            .map_or_else(|| baseline_path.to_string(), |n| n.to_string_lossy().into()),
+        baseline: if redact_baseline {
+            baseline_file.clone()
+        } else {
+            baseline_path.to_string()
+        },
+        baseline_file,
         settings: Settings {
             estimator: settings.estimator.name(),
             confidence_level: settings.confidence_level,

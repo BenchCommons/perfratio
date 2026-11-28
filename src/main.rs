@@ -356,6 +356,12 @@ fn run() -> Result<()> {
                 comparison,
                 budget_report.as_ref(),
                 baseline_path,
+                cli_arguments
+                    .try_get_one::<bool>("redact-command-line")
+                    .ok()
+                    .flatten()
+                    .copied()
+                    .unwrap_or(false),
                 &perfratio::stats::settings::current(),
             );
             let mut json = serde_json::to_string_pretty(&document)?;

@@ -593,7 +593,7 @@ Export every \fB\-\-meta\fR value as given, without redaction.
 .HP
 \fB\-\-redact\-command\-line\fR
 .IP
-Opt in. In perfratio.command_line of the JSON export, and so in command.json and results.json of an \fB\-\-evidence\fR bundle, replace by "[redacted]" the value of \fB\-\-setup\fR, \fB\-\-prepare\fR, \fB\-\-conclude\fR and \fB\-\-cleanup\fR, the value of a \fB\-\-meta\fR whose key names a secret (also with \fB\-\-no\-redact\-meta\fR), and every argument of the benchmarked commands (only the program word is kept). results[].command keeps the command as typed, because \fB\-\-compare\fR matches on it. The type of every field is unchanged. Without this option the command line is exported as typed.
+Opt in. In perfratio.command_line of the JSON export, and so in command.json and results.json of an \fB\-\-evidence\fR bundle, replace by "[redacted]" the value of \fB\-\-setup\fR, \fB\-\-prepare\fR, \fB\-\-conclude\fR and \fB\-\-cleanup\fR, the value of a \fB\-\-meta\fR whose key names a secret (also with \fB\-\-no\-redact\-meta\fR), and every argument of the benchmarked commands (only the program word is kept, after any leading NAME=value, which is redacted). With \fB\-\-verdict\-json\fR, "baseline" becomes the file name. \fB\-\-command\-name\fR, \fB\-\-parameter\-list\fR, \fB\-\-parameter\-scan\fR and \fB\-\-shell\fR are not redacted. results[].command keeps the command as typed, because \fB\-\-compare\fR matches on it. The type of every field is unchanged. Without this option the command line is exported as typed.
 .HP
 \fB\-\-evidence\fR \fIDIR\fP
 .IP
