@@ -6,7 +6,7 @@ Migrating from hyperfine: see [docs/MIGRATION.md](docs/MIGRATION.md). Measuring 
 
 ## 1.1.0 - 2026-11-28
 
-Generated from the 77 pull requests merged after v1.0.0 (#340 to #454). Pull requests that bump dependencies or GitHub Actions are listed under Internal. The JSON export goes from `schemaVersion` 1.15 to 1.49; every change is additive (MINOR), see [docs/specs/output-schema-contract.md](docs/specs/output-schema-contract.md).
+Generated from the 79 pull requests merged after v1.0.0 (#340 to #457). Pull requests that bump dependencies or GitHub Actions are listed under Internal. The JSON export goes from `schemaVersion` 1.15 to 1.49; every change is additive (MINOR), see [docs/specs/output-schema-contract.md](docs/specs/output-schema-contract.md).
 
 ### Behavior changes
 
@@ -18,6 +18,7 @@ Generated from the 77 pull requests merged after v1.0.0 (#340 to #454). Pull req
 - `--evidence`: the bundle is published from a staging directory (`<dir>.perfratio-staging-<pid>`, mode 0700) after `--verify-evidence` passes on it, and renamed to `DIR`, so `DIR` never holds a partial bundle. perfratio now refuses, before measuring, a `DIR` that is `.`, the working directory, one of its ancestors, or a mountpoint ([#452](https://github.com/BenchCommons/perfratio/pull/452), issue [#446](https://github.com/BenchCommons/perfratio/issues/446); Closes #446)
 - `--collector-plugin`: the session is a request/reply state machine. A line after the last reply, seen at shutdown, now prints an error and exits with code 1; the export and the verdict are written first and kept ([#453](https://github.com/BenchCommons/perfratio/pull/453), issue [#448](https://github.com/BenchCommons/perfratio/issues/448); Closes #448)
 - `--redact-command-line` now covers `results[].command`, `shell`, `parameters`, labels, `--command-name`, `--collector-plugin` and `--parameter-*` in every export, the evidence bundle and `--verdict-json`. JSON `schemaVersion` is 1.49: `results[].command_hash` (`sha256:<hex>` of the original command) is added only with the option, and `--compare` matches a redacted baseline by it ([#454](https://github.com/BenchCommons/perfratio/pull/454), issue [#445](https://github.com/BenchCommons/perfratio/issues/445); Closes #445)
+- `--prepare` and `--conclude` are now run as a hook: they get no per-run collector (plugin start/stop/read), region, counters, `--membw`, validation or `--until`, they are not counted or batched (batch 1) and they do not replace the `--persistent` process. Before, they were treated as a measured run. On Linux the `--persistent` process is registered in the process tree tracker, and the orphans left by the hooks are swept when it ends ([#455](https://github.com/BenchCommons/perfratio/pull/455))
 
 ### Features
 
@@ -78,6 +79,7 @@ Generated from the 77 pull requests merged after v1.0.0 (#340 to #454). Pull req
 - Evidence bundle published atomically through a staging directory ([#452](https://github.com/BenchCommons/perfratio/pull/452), Closes #446)
 - Collector plugin request/reply state machine ([#453](https://github.com/BenchCommons/perfratio/pull/453), Closes #448)
 - Command-line redaction of `results[].command` and more options, with `results[].command_hash` ([#454](https://github.com/BenchCommons/perfratio/pull/454), Closes #445)
+- `--prepare`/`--conclude` no longer trigger per-run collectors, region, counters, `--membw`, validation or `--until`; the `--persistent` process is no longer killed by the orphan sweep ([#455](https://github.com/BenchCommons/perfratio/pull/455))
 
 ### Internal
 
@@ -88,6 +90,7 @@ Generated from the 77 pull requests merged after v1.0.0 (#340 to #454). Pull req
 - Test that `--priority` is read back on Windows runners ([#435](https://github.com/BenchCommons/perfratio/pull/435), issue [#414](https://github.com/BenchCommons/perfratio/issues/414))
 - Bump cargo-deny-action from 2.1.2 to 2.1.3 ([#395](https://github.com/BenchCommons/perfratio/pull/395))
 - Documentation: distribution status, cross-language requirements status, platform parity matrix, security audit 2026, status after the November merges, three stale spec statements, platform parity matrix after the November merges ([#409](https://github.com/BenchCommons/perfratio/pull/409), [#410](https://github.com/BenchCommons/perfratio/pull/410), [#416](https://github.com/BenchCommons/perfratio/pull/416), [#417](https://github.com/BenchCommons/perfratio/pull/417), [#423](https://github.com/BenchCommons/perfratio/pull/423), [#430](https://github.com/BenchCommons/perfratio/pull/430), [#432](https://github.com/BenchCommons/perfratio/pull/432); issues [#93](https://github.com/BenchCommons/perfratio/issues/93), [#240](https://github.com/BenchCommons/perfratio/issues/240), [#291](https://github.com/BenchCommons/perfratio/issues/291), [#22](https://github.com/BenchCommons/perfratio/issues/22), [#424](https://github.com/BenchCommons/perfratio/issues/424))
+- Deflake the `region_scope` watcher, late plugin line and `--until` temperature cooldown tests: wait for observed events instead of fixed sleeps ([#455](https://github.com/BenchCommons/perfratio/pull/455), [#457](https://github.com/BenchCommons/perfratio/pull/457))
 
 ## 1.0.0 - 2026-11-26
 
