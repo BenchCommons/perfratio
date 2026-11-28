@@ -324,3 +324,33 @@ fn schema_1_1_layout_snapshot() {
       - schemaVersion
     "#);
 }
+
+#[test]
+fn redact_command_line_is_opt_in_and_hides_secrets() {
+    let args = [
+        "--meta",
+        "api_key=hunter2",
+        "--no-redact-meta",
+        "--setup",
+        "sleep 0.01 0 0 1000 hunter2",
+        "--runs=2",
+        "sleep 0.1 0 0 1000 hunter2",
+    ];
+    let (plain, _) = export(&args);
+    assert!(plain["perfratio"]["command_line"]
+        .to_string()
+        .contains("hunter2"));
+
+    let mut redacted_args = vec!["--redact-command-line"];
+    redacted_args.extend(args);
+    let (json, _) = export(&redacted_args);
+    let line = json["perfratio"]["command_line"].as_array().unwrap();
+    assert!(!json["perfratio"]["command_line"]
+        .to_string()
+        .contains("hunter2"));
+    assert!(line.iter().any(|a| a == "api_key=[redacted]"));
+    assert!(line.iter().any(|a| a == "sleep [redacted]"));
+    assert!(line.iter().any(|a| a == "--runs=2"));
+    // the command itself is kept in the results: --compare matches on it
+    assert_eq!(json["results"][0]["command"], "sleep 0.1 0 0 1000 hunter2");
+}

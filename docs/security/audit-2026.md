@@ -112,7 +112,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   redaction option changes the export contract: version it and note it in the spec.
 - State: open, **master**. Partly mitigated: `--power-meter` is redacted, and `--evidence`
   and `--meta` warn. Corrigido em parte em #426: warning added to the `--export-json` help
-  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Redaction of the command line (recommendations 2 and 3) is still open: it needs an option and a contract note.
+  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` is kept because `--compare` matches on it. Recommendation 3 (table-driven `redact_power_meter`) is still open.
 
 ### M4. Text from the benchmarked program is printed unescaped (region protocol, persistent mode)
 
@@ -250,7 +250,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: remove or truncate the target at start (after argument validation), add a
   run id and `started_at`, document that string fields are data and never instructions,
   and consider the file name only (as for the program name) in `baseline`.
-- State: open, **master**. Adding fields changes the verdict schema: version it.
+- State: **master**. Corrigido em parte em #444: `verdictVersion` 1.1 adds `run_id` and `started_at`, and `baseline_file` holds the file name and `--redact-command-line` reduces `baseline` to it. The stale file is not removed at start, and the text-field note is in `docs/specs/verdict-json.md`.
 
 ### L7. Test hook `PERFRATIO_SYSTEM_CHECK_ROOT` is active in release builds
 
@@ -295,12 +295,12 @@ Not fixed, and why. None needs a fix before #22 is closed if each gets its own i
 
 | Item | Why it stays |
 |---|---|
-| M3 recommendations 2 and 3 (`--redact-command-line`, table-driven redaction) | New option and contract note for `command_line` and the bundle; needs a design decision |
+| M3 recommendation 3 (table-driven `redact_power_meter`) | Refactor only; recommendation 2 was fixed in #444 |
 | L1 temp directory plus `rename` | Changes how the bundle is written; small gain (attacker already runs as the user) |
 | L2 unsolicited line as protocol error | **Done in #442**: a line that answers no request ends the session |
 | L4 `dlopen` by soname | Needs NVIDIA/AMD hardware to test the path order |
 | L5 PID reuse window in `--membw` | Wrong placement data only; needs NUMA hardware |
-| L6 verdict run id, `started_at`, file-name-only `baseline` | Changes the verdict schema: version it |
+| L6 removing the stale verdict file at start | Run id and `started_at` were added in #444; removal at start is not done |
 | L9 `PERFRATIO_RUN_DIR` | Accepted risk |
 | I1 Windows device names in `is_plain_name` | Only if Windows supports `--verify-evidence` |
 | Enable private vulnerability reporting; winget identifier | Repository settings, external |

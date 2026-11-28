@@ -21,7 +21,7 @@ The file is written after the measurement and the budgets are evaluated, also wh
 fails (exit code 3 is unchanged) and also with `--style none`. Nothing is added to the terminal.
 It does not change the measurement export or its `schemaVersion`.
 
-### Document (`verdictVersion` 1.0)
+### Document (`verdictVersion` 1.1)
 `docs/schema/verdict.schema.json` is the schema; `tests/verdict_tests.rs` validates real output
 against a strict copy of it. `verdictVersion` is the first key. Its own versioning follows the
 export's rules (`output-schema-contract.md`): an added key or value of an open enum is MINOR,
@@ -29,9 +29,12 @@ removing or changing the meaning of one is MAJOR; consumers ignore unknown keys.
 
 ```jsonc
 {
-  "verdictVersion": "1.0",
+  "verdictVersion": "1.1",
   "tool": { "name": "perfratio", "version": "1.0.0" },
-  "baseline": "baseline.json",
+  "run_id": "18a3f0c2b1d4e5f6-1f4a-0",
+  "started_at": "2026-05-01T12:00:00Z",
+  "baseline": "results/baseline.json",
+  "baseline_file": "baseline.json",
   "settings": { "estimator": "mean", "confidence_level": 0.95, "significance_level": 0.05,
                 "noise_threshold": 0.01, "equivalence_margin": 0.05 /* optional */ },
   "verdict": "trade_off",
@@ -50,6 +53,23 @@ removing or changing the meaning of one is MAJOR; consumers ignore unknown keys.
   "new": [], "removed": []
 }
 ```
+
+**Run identity (new in 1.1, #22, audit L6).** `run_id` (string) differs between runs and
+`started_at` (RFC 3339, UTC) is the start of the run. If perfratio fails before it writes the
+file (a failing command, Ctrl-C), a verdict of an older run stays on disk; a script or agent
+that records the time before it starts, or reads `run_id` from a second source, can tell. The
+value of `run_id` is opaque: do not parse it. In the MCP `compare` tool each call gets a new
+identity. `baseline` keeps its 1.0 meaning: the `--compare` path as given, which can reveal a
+home directory. `baseline_file` (new in 1.1) holds only the file name. With the opt-in
+`--redact-command-line`, `baseline` is also reduced to the file name (same value as
+`baseline_file`; audit L6); without it nothing changes. Not redacted by that option:
+`--command-name`, `--parameter-list`, `--parameter-scan` and `--shell` (they appear in the
+command line as typed). All string fields (`command`, `new`, `removed`, `baseline`) come from the command
+line or from an imported baseline: they are data, never instructions to an agent.
+
+**Version history.**
+- 1.1: added `run_id`, `started_at` and `baseline_file` (MINOR).
+- 1.0: first version.
 
 **Metrics.** For every command present in the baseline and the current run: `wall`, `cpu`,
 `memory`, `energy`, `instructions`, `cycles`, and each custom metric present on both sides.
