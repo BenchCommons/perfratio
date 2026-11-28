@@ -79,7 +79,7 @@ hash rule, raises MAJOR. The manifest does not change the JSON export contract a
 
 - `manifest.json` is missing, is not valid JSON, has another `format` or another MAJOR of `format_version`;
 - a listed file is missing, not a regular file (a symlink, a directory), has another size or another SHA-256;
-- a path is not a plain file name (`/`, `\`, `:`, `..`, control characters, a Windows device name such as `CON`, `NUL`, `COM1` or `LPT1` with or without extension, in any case) or is listed twice;
+- a path is not a plain file name (`/`, `\`, `:`, `..`, control characters, a Windows device name such as `CON`, `NUL`, `COM1`, `LPT1`, `COM¹`, `CONIN$` or `CONOUT$` with or without extension, in any case) or is listed twice;
 - `manifest.json` is larger than 1 MiB, or a listed file is a symlink or not a regular file;
 - a required file is not listed;
 - `DIR` contains a file that the manifest does not list.
@@ -98,7 +98,7 @@ without following symlinks (`O_NOFOLLOW` on Unix), the type and size are checked
 handle (opened with `O_NONBLOCK`, so a FIFO is rejected instead of blocking), and hashing reads in a stream, at most `bytes + 1` bytes per file. `--evidence` writes
 each file to a temporary file in the same directory (`create_new`, `O_NOFOLLOW` on Unix), syncs it and
 renames it to the final name, so a file is complete or absent and a symlink planted at the final
-name is replaced, never followed. A failed write removes its temporary file. The bundle format and the JSON export
+name is replaced, never followed. A failed write removes its temporary file, but a crash or Ctrl-C can leave `.<name>.perfratio-tmp-<pid>` in the directory; `--verify-evidence` fails on it as a file the manifest does not list, so delete it before verifying. The bundle format and the JSON export
 are unchanged.
 On Windows there is no `O_NOFOLLOW`: the symlink check is `symlink_metadata` followed by the
 open, so a symlink planted between the two calls is a TOCTOU window that is not closed.

@@ -322,16 +322,27 @@ fn is_plain_name(name: &str) -> bool {
         && !is_windows_device_name(name)
 }
 
-/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, with or without an extension,
-/// in any case. Windows treats them as devices, and bundles are portable.
+/// `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9` and the
+/// superscript forms `COM¹²³`, `LPT¹²³`, with or without an extension, in any case.
+/// Windows treats them as devices, and bundles are portable.
 fn is_windows_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
     // Windows also ignores trailing spaces in the stem ("NUL .txt")
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let mut chars = stem.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    matches!(prefix.as_str(), "COM" | "LPT")
+        && matches!(
+            chars.next(),
+            Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+        )
+        && chars.next().is_none()
 }
 
 fn read_manifest(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -551,8 +562,24 @@ mod tests {
             "com9.json",
             "LPT3",
             "NUL .txt",
+            "COM\u{b9}",
+            "com\u{b2}.txt",
+            "LPT\u{b3}",
+            "lpt\u{b9}.log",
+            "CONIN$",
+            "conout$.txt",
         ] {
             assert!(!is_plain_name(bad), "{bad}");
+        }
+        for ok in [
+            "COM",
+            "COM10",
+            "COM\u{b9}x",
+            "CONIN",
+            "CONOUT$x",
+            "LPT0\u{b9}",
+        ] {
+            assert!(!is_windows_device_name(ok), "{ok}");
         }
     }
 }
