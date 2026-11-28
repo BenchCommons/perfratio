@@ -190,6 +190,18 @@ impl ExportManager {
                 .with_region(region)
                 .with_membw(crate::membw::enabled(), membw_blocked),
         );
+        if matches
+            .try_get_one::<bool>("redact-command-line")
+            .ok()
+            .flatten()
+            .copied()
+            .unwrap_or(false)
+        {
+            metadata.command_line = metadata::redact_command_line(
+                std::mem::take(&mut metadata.command_line),
+                &crate::cli::build_command(),
+            );
+        }
         metadata.region_protocol = region.then_some(crate::region::PROTOCOL_VERSION);
         metadata.energy_backend = energy.and_then(Result::ok).map(|b| b.as_str());
         if matches.get_flag("gpu") {

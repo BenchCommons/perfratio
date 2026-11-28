@@ -129,6 +129,7 @@ perfratio \- command\-line benchmarking tool with energy, hardware telemetry, an
 .RB [ \-\-meta
 .IR KEY=VALUE|git ]
 .RB [ \-\-no\-redact\-meta ]
+.RB [ \-\-redact\-command\-line ]
 .RB [ \-\-require\-compatible\-env ]
 .RB [ \-\-calibrate [ =auto|off ]]
 .RB [ \-\-evidence
@@ -589,6 +590,10 @@ Record provenance of the benchmarked program under perfratio.meta in the JSON ex
 \fB\-\-no\-redact\-meta\fR
 .IP
 Export every \fB\-\-meta\fR value as given, without redaction.
+.HP
+\fB\-\-redact\-command\-line\fR
+.IP
+Opt in. In perfratio.command_line of the JSON export, and so in command.json and results.json of an \fB\-\-evidence\fR bundle, replace by "[redacted]" the value of \fB\-\-setup\fR, \fB\-\-prepare\fR, \fB\-\-conclude\fR and \fB\-\-cleanup\fR, the value of a \fB\-\-meta\fR whose key names a secret (also with \fB\-\-no\-redact\-meta\fR), and every argument of the benchmarked commands (only the program word is kept, after any leading NAME=value, which is redacted). With \fB\-\-verdict\-json\fR, "baseline" becomes the file name. \fB\-\-command\-name\fR, \fB\-\-parameter\-list\fR, \fB\-\-parameter\-scan\fR and \fB\-\-shell\fR are not redacted. results[].command keeps the command as typed, because \fB\-\-compare\fR matches on it. The type of every field is unchanged. Without this option the command line is exported as typed.
 .HP
 \fB\-\-evidence\fR \fIDIR\fP
 .IP

@@ -19,7 +19,7 @@ use crate::stats::settings::StatSettings;
 use crate::stats::significance::MIN_EFFECT;
 
 /// Version of the verdict document. Additive changes raise the minor number.
-pub const VERDICT_VERSION: &str = "1.0";
+pub const VERDICT_VERSION: &str = "1.1";
 
 /// Outcome of one metric of one command
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -167,7 +167,16 @@ pub struct Document {
     #[serde(rename = "verdictVersion")]
     pub verdict_version: &'static str,
     pub tool: Tool,
+    /// Identifies this run; differs between runs, so a reader can tell a stale file from a
+    /// fresh one (new in 1.1, #22)
+    pub run_id: String,
+    /// Start of the run, RFC 3339 in UTC (new in 1.1, #22)
+    pub started_at: String,
+    /// The `--compare` baseline as given (path), as in 1.0; only its file name with
+    /// `--redact-command-line`
     pub baseline: String,
+    /// File name of the `--compare` baseline, without its directory (new in 1.1)
+    pub baseline_file: String,
     pub settings: Settings,
     /// Worst-case combination over the commands: `trade_off` if any metric improved and any
     /// regressed (in the same or in different commands)
@@ -330,13 +339,64 @@ fn assess_metric(
     Some(out)
 }
 
-/// Build the document. `budgets` is the report of `--budget`, if any.
+/// Identity of one run of perfratio: what lets a reader tell this verdict from an older file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunIdentity {
+    pub run_id: String,
+    pub started_at: String,
+}
+
+impl RunIdentity {
+    /// A new identity, started now. The id is the time in nanoseconds, the process id and a
+    /// counter, in hex: unique per run on a host, not a secret and not a UUID.
+    pub fn now() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let elapsed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        RunIdentity {
+            run_id: format!(
+                "{:x}-{:x}-{:x}",
+                elapsed.as_nanos(),
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ),
+            started_at: crate::export::metadata::format_rfc3339_utc(elapsed.as_secs()),
+        }
+    }
+}
+
+/// Build the document with a new [`RunIdentity`]. `budgets` is the report of `--budget`, if any.
 pub fn build(
     comparison: &Comparison<'_>,
     budgets: Option<&Report>,
     baseline_path: &str,
     settings: &StatSettings,
 ) -> Document {
+    build_with(
+        RunIdentity::now(),
+        comparison,
+        budgets,
+        baseline_path,
+        false,
+        settings,
+    )
+}
+
+/// Build the document for a run that started with `identity`. With `redact_baseline`
+/// (`--redact-command-line`) `baseline` holds the file name instead of the path.
+pub fn build_with(
+    identity: RunIdentity,
+    comparison: &Comparison<'_>,
+    budgets: Option<&Report>,
+    baseline_path: &str,
+    redact_baseline: bool,
+    settings: &StatSettings,
+) -> Document {
+    let baseline_file = std::path::Path::new(baseline_path)
+        .file_name()
+        .map_or_else(|| baseline_path.to_string(), |n| n.to_string_lossy().into());
     let mut commands = Vec::with_capacity(comparison.deltas.len());
     for delta in &comparison.deltas {
         let metrics: Vec<MetricVerdict> = metrics_of(delta)
@@ -391,7 +451,14 @@ pub fn build(
             name: "perfratio",
             version: env!("CARGO_PKG_VERSION"),
         },
-        baseline: baseline_path.to_string(),
+        run_id: identity.run_id,
+        started_at: identity.started_at,
+        baseline: if redact_baseline {
+            baseline_file.clone()
+        } else {
+            baseline_path.to_string()
+        },
+        baseline_file,
         settings: Settings {
             estimator: settings.estimator.name(),
             confidence_level: settings.confidence_level,

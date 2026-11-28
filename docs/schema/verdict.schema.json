@@ -2,16 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/BenchCommons/perfratio/docs/schema/verdict.schema.json",
   "title": "perfratio verdict document",
-  "description": "Output of --verdict-json, verdictVersion 1.0 (docs/specs/verdict-json.md). Consumers must ignore unknown keys; the repository test validates against a strict copy so that a field missing here fails CI.",
+  "description": "Output of --verdict-json, verdictVersion 1.1 (docs/specs/verdict-json.md). Consumers must ignore unknown keys; the repository test validates against a strict copy so that a field missing here fails CI.",
   "type": "object",
   "properties": {
-    "verdictVersion": { "const": "1.0" },
+    "verdictVersion": { "const": "1.1" },
     "tool": {
       "type": "object",
       "properties": { "name": { "type": "string" }, "version": { "type": "string" } },
       "required": ["name", "version"]
     },
-    "baseline": { "type": "string", "description": "Path of the --compare baseline." },
+    "run_id": { "type": "string", "minLength": 1, "description": "Identifies this run (new in 1.1). A file whose run_id is not the one of the run you started is stale." },
+    "started_at": { "type": "string", "format": "date-time", "description": "Start of the run, RFC 3339 in UTC (new in 1.1)." },
+    "baseline": { "type": "string", "description": "The --compare baseline as given (path), as in 1.0; only its file name with --redact-command-line." },
+    "baseline_file": { "type": "string", "description": "File name of the --compare baseline, without its directory (new in 1.1)." },
     "settings": {
       "type": "object",
       "properties": {
@@ -52,7 +55,7 @@
     "new": { "type": "array", "items": { "type": "string" } },
     "removed": { "type": "array", "items": { "type": "string" } }
   },
-  "required": ["verdictVersion", "tool", "baseline", "settings", "verdict", "summary", "commands", "new", "removed"],
+  "required": ["verdictVersion", "tool", "run_id", "started_at", "baseline", "baseline_file", "settings", "verdict", "summary", "commands", "new", "removed"],
   "$defs": {
     "overall": {
       "type": "string",

@@ -418,3 +418,23 @@ fn a_fifo_in_place_of_a_file_fails_fast() {
     assert!(text.contains("results.json"), "{text}");
     assert!(text.contains("not a regular file"), "{text}");
 }
+
+#[test]
+fn redact_command_line_reaches_the_bundle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("bundle");
+    bundle(
+        &dir,
+        &[
+            "--redact-command-line",
+            "--meta",
+            "api_key=hunter2",
+            "--prepare",
+            "sleep 0.01 0 0 1000 hunter2",
+        ],
+    );
+    let argv = json(&dir.join("command.json"))["argv"].to_string();
+    assert!(!argv.contains("hunter2"), "{argv}");
+    assert!(argv.contains("[redacted]"), "{argv}");
+    verify(&dir).success();
+}
