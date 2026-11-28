@@ -112,7 +112,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   redaction option changes the export contract: version it and note it in the spec.
 - State: open, **master**. Partly mitigated: `--power-meter` is redacted, and `--evidence`
   and `--meta` warn. Corrigido em parte em #426: warning added to the `--export-json` help
-  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` is kept because `--compare` matches on it. Recommendation 3 (table-driven `redact_power_meter`) is still open.
+  and to the README (JSON export section). Redaction of `--meta` values by key segment (key split at `_`, `-`, `.` and camelCase; a segment such as token, secret, password, passwd, passphrase, credential(s) or apikey, or `key` after api/access/secret/private/ssh/auth/priv; off with `--no-redact-meta`): corrigido em #433 (string to string, no schema change). Corrigido em #444 (recommendation 2): opt-in `--redact-command-line` redacts the `--meta` secret keys, the values of `--setup`/`--prepare`/`--conclude`/`--cleanup` and the arguments of the benchmarked commands in `perfratio.command_line` and the bundle (no type change, no schema bump); `results[].command` is kept because `--compare` matches on it. Recommendation 3 (table-driven `redact_power_meter`) is still open, with no issue.
 
 ### M4. Text from the benchmarked program is printed unescaped (region protocol, persistent mode)
 
@@ -174,9 +174,8 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: use `sync_channel` with a small bound and treat an unsolicited line as a
   protocol error. The trust warning and the environment note already exist.
 - State: **master** (#403 merged). Corrigido em #436: the reply queue is `sync_channel(8)`, so an
-  unsolicited flood blocks the reader thread instead of growing memory. An unsolicited line is
-  not yet reported as a protocol error (replies can still be out of step; the next request
-  fails on the type check).
+  unsolicited flood blocks the reader thread instead of growing memory. An unsolicited line is a protocol error
+  that ends the session: corrigido em #442.
 
 ### L3. Valgrind adapter: binary chosen by an environment variable, unbounded profile read
 
@@ -289,20 +288,20 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Recommendation: none beyond documenting that the artifact directory should be private.
 - State: **master**, accepted risk unless perfratio runs privileged on a shared directory.
 
-## Remaining after #436
+## Remaining after #444
 
-Not fixed, and why. None needs a fix before #22 is closed if each gets its own issue.
+Checked against `master` at `bbc2186`: every item marked "corrigido" above was found in the
+code. Only the items below are not fixed.
 
-| Item | Why it stays |
-|---|---|
-| M3 recommendation 3 (table-driven `redact_power_meter`) | Refactor only; recommendation 2 was fixed in #444 |
-| L2 unsolicited line as protocol error | **Done in #442**: a line that answers no request ends the session |
-| L4 `dlopen` by soname | Needs NVIDIA/AMD hardware to test the path order |
-| L5 PID reuse window in `--membw` | Wrong placement data only; needs NUMA hardware |
-| L6 removing the stale verdict file at start | Run id and `started_at` were added in #444; removal at start is not done |
-| L9 `PERFRATIO_RUN_DIR` | Accepted risk |
-| Enable private vulnerability reporting; winget identifier | Repository settings, external |
-| Energy (RAPL) on bare metal | Hardware (CI covers time and memory only) |
+| Item | Why it stays | Tracking |
+|---|---|---|
+| L4 `dlopen` by soname | Needs NVIDIA/AMD hardware to test the path order | [#439](https://github.com/BenchCommons/perfratio/issues/439) |
+| L5 PID reuse window in `--membw` | Wrong placement data only; needs NUMA hardware | [#440](https://github.com/BenchCommons/perfratio/issues/440) |
+| Private vulnerability reporting; winget identifier | Repository settings, external | [#441](https://github.com/BenchCommons/perfratio/issues/441) |
+| Energy (RAPL) on bare metal | Hardware (CI covers time and memory only) | [#337](https://github.com/BenchCommons/perfratio/issues/337) |
+| L9 `PERFRATIO_RUN_DIR` | Accepted risk | none (accepted) |
+| M3 recommendation 3 (table-driven `redact_power_meter`) | Refactor only; recommendation 2 was fixed in #444 | no issue yet |
+| L6 removing the stale verdict file at start | Run id and `started_at` were added in #444 | no issue yet |
 
 ## Info
 
@@ -338,7 +337,6 @@ Not fixed, and why. None needs a fix before #22 is closed if each gets its own i
 
 | Item | Where to track |
 |---|---|
-| M1 to M4, L1, L4, L6 to L9 (master) | new issues after review of this document |
-| L3 (PR #403), L5 (PR #404), M4 `src/persistent.rs` (PR #399) | comments on those PRs |
+| Open items | See "Remaining after #444" |
 | Fuzz targets for `--verify-evidence`, collector replies, `parse_numa_maps`, `parse_format` | **Done in #442**: `fuzz/fuzz_targets/` |
-| Windows: `unsafe` review and `windows_timer.rs` panics, `winget` identifier | unchanged from `docs/specs/security-review-1.0.md` |
+| Windows: `unsafe` review and `windows_timer.rs` panics, `winget` identifier | `docs/specs/security-review-1.0.md`; winget in #441 |
