@@ -122,6 +122,10 @@ warnings are not issued in this mode.
 - `tests/sdk_tests.rs`: the Python and Rust examples under real `perfratio --persistent`.
 - `tests/json_schema_tests.rs`: exports validated against the schema.
 
+## Orphans (Linux)
+- The persistent process stays registered in the tree tracker while it lives, so the orphan sweep that follows `--prepare`/`--conclude` does not run during that period.
+- Descendants that hooks leave behind (for example with `setsid`) are swept when the persistent process ends.
+
 ## Out of scope
 Several processes per benchmark (a pool of workers), request payloads, CPU and memory per
 iteration, changepoint detection of several phases, `--persistent` with `--jobs`.

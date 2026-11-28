@@ -334,9 +334,10 @@ struct Process {
     child: Child,
     stdin: Option<ChildStdin>,
     /// Registered while the process lives, so that the sweep for orphans that runs after
-    /// every hook (prepare, conclude) does not take it for a leftover and kill it
+    /// every hook (prepare, conclude) does not take it for a leftover and kill it.
+    /// `shutdown` finishes it, which also sweeps the orphans the hooks left behind.
     #[cfg(unix)]
-    _tracked: crate::timer::tree::Tracked,
+    tracked: Option<crate::timer::tree::Tracked>,
     lines: Receiver<Result<String, String>>,
     sdk: Option<String>,
     next: u64,
@@ -372,7 +373,7 @@ impl Process {
             child,
             stdin,
             #[cfg(unix)]
-            _tracked: tracked,
+            tracked: Some(tracked),
             lines,
             sdk: None,
             next: 0,
@@ -450,6 +451,15 @@ impl Process {
     }
 
     fn shutdown(&mut self) {
+        self.stop();
+        // Unregister, then sweep the orphans left by the hooks, now that nothing else is active
+        #[cfg(unix)]
+        if let Some(tracked) = self.tracked.take() {
+            tracked.finish(None);
+        }
+    }
+
+    fn stop(&mut self) {
         if let Some(mut stdin) = self.stdin.take() {
             let _ = writeln!(stdin, "quit");
         }
