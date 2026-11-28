@@ -331,8 +331,12 @@ fn run_command_and_measure_common(
         crate::collector::start_run(run)?;
     }
     // Open the counters on this thread, right before the child is spawned
-    // here (the children inherit them). Warmup runs are not counted.
-    let counting = !matches!(iteration, BenchmarkIteration::Warmup(_));
+    // here (the children inherit them). Warmup runs and `--prepare`/`--conclude` hooks are
+    // not counted. The calibration run (`NonBenchmarkRun`) is: it measures the overhead.
+    let counting = matches!(
+        iteration,
+        BenchmarkIteration::NonBenchmarkRun | BenchmarkIteration::Benchmark(_)
+    );
     let open_counters = counting
         .then(|| crate::perf_counters::open_run(counters, topdown))
         .flatten();
@@ -674,10 +678,8 @@ fn batch_size(command: &Command<'_>, options: &Options, iteration: BenchmarkIter
 
 fn batch_size_of(concurrency: usize, iteration: BenchmarkIteration) -> usize {
     match iteration {
-        BenchmarkIteration::NonBenchmarkRun => 1,
-        BenchmarkIteration::Warmup(_)
-        | BenchmarkIteration::Benchmark(_)
-        | BenchmarkIteration::Hook { .. } => concurrency,
+        BenchmarkIteration::NonBenchmarkRun | BenchmarkIteration::Hook { .. } => 1,
+        BenchmarkIteration::Warmup(_) | BenchmarkIteration::Benchmark(_) => concurrency,
     }
 }
 
@@ -1653,6 +1655,16 @@ mod batch_tests {
         assert_eq!(instances.len(), 5);
         assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 5);
         assert!(run_batch(3, || Err(anyhow!("boom"))).is_err());
+    }
+
+    #[test]
+    fn only_warmup_and_benchmark_runs_use_the_concurrency() {
+        let hook = BenchmarkIteration::Benchmark(1).hook();
+        assert_eq!(batch_size_of(4, hook), 1);
+        assert_eq!(batch_size_of(4, BenchmarkIteration::Warmup(0).hook()), 1);
+        assert_eq!(batch_size_of(4, BenchmarkIteration::NonBenchmarkRun), 1);
+        assert_eq!(batch_size_of(4, BenchmarkIteration::Warmup(0)), 4);
+        assert_eq!(batch_size_of(4, BenchmarkIteration::Benchmark(0)), 4);
     }
 
     #[test]

@@ -183,6 +183,21 @@ done
     }
 
     #[test]
+    fn prepare_runs_every_time_and_does_not_restart_the_persistent_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = dir.path().join("starts");
+        let prepares = dir.path().join("prepares");
+        let command = script(dir.path(), GOOD_HELLO, GOOD_BODY);
+        let prepare = format!("echo p >> {}", prepares.display());
+        run(&command, &["--runs=12", "--prepare", &prepare], &starts).success();
+        assert_eq!(std::fs::read_to_string(&starts).unwrap().lines().count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&prepares).unwrap().lines().count(),
+            12
+        );
+    }
+
+    #[test]
     fn a_program_that_speaks_another_protocol_version_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let starts = dir.path().join("starts");
