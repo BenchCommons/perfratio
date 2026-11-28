@@ -333,6 +333,10 @@ fn read_protocol_lines<R: BufRead>(mut reader: R, tx: &mpsc::Sender<Result<Strin
 struct Process {
     child: Child,
     stdin: Option<ChildStdin>,
+    /// Registered while the process lives, so that the sweep for orphans that runs after
+    /// every hook (prepare, conclude) does not take it for a leftover and kill it
+    #[cfg(unix)]
+    _tracked: crate::timer::tree::Tracked,
     lines: Receiver<Result<String, String>>,
     sdk: Option<String>,
     next: u64,
@@ -353,9 +357,13 @@ impl Process {
             // own process group, so a kill also reaches the children of the program
             command.process_group(0);
         }
+        #[cfg(unix)]
+        let spawning = crate::timer::tree::before_spawn();
         let mut child = command
             .spawn()
             .context("Could not start the persistent process")?;
+        #[cfg(unix)]
+        let tracked = spawning.spawned(child.id() as usize);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("stdout is piped");
         let (tx, lines) = mpsc::channel();
@@ -363,6 +371,8 @@ impl Process {
         let mut process = Process {
             child,
             stdin,
+            #[cfg(unix)]
+            _tracked: tracked,
             lines,
             sdk: None,
             next: 0,
