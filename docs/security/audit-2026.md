@@ -232,7 +232,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
   child is reaped, which can only give wrong placement data.
 - Recommendation: use `checked_mul` and `saturating_add`.
 - State: **master**. Corrigido em #433: `checked_mul` and saturating sums; a sample that overflows is
-  dropped with a warning. PID reuse window: corrigido em #PR (start time of `/proc/<pid>/stat` checked after each `numa_maps` read; see `docs/specs/membw-numa.md`).
+  dropped with a warning. PID reuse window: corrigido em #458 (start time of `/proc/<pid>/stat` checked after each `numa_maps` read; see `docs/specs/membw-numa.md`).
 
 ### L6. `--verdict-json`: stale file, baseline path, free text read by agents
 
