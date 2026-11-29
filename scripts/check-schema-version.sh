@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # Checks that every place that carries the JSON export schemaVersion agrees with
-# SCHEMA_VERSION in src/export/json.rs (#366). Run from anywhere; needs only bash,
-# grep, sed and cmp. Prints one line per divergent file and exits 1 if any.
+# SCHEMA_VERSION in src/export/json.rs (#366). Run from anywhere. Needs bash (3.2 or
+# later) and the POSIX tools cat, cmp, cut, find, grep, sed, sort (with -z), tr, plus
+# printf; BSD and GNU versions both work. Prints one line per divergent file and exits 1
+# if any; exits 2 when a tool is missing.
 #
 # To bump the version, change SCHEMA_VERSION first, then fix what this reports.
 set -u
-# Byte-wise matching: the same results with BSD and GNU grep, and no "binary file" mode.
+# Byte-wise matching: the same results with BSD and GNU grep, no "binary file" mode, and
+# ASCII-only case folding for -i (#463).
 export LC_ALL=C
 cd "$(dirname "$0")/.." || exit 2
+
+for tool in cat cmp cut find grep sed sort tr; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "schema-version: required tool '$tool' not found" >&2; exit 2; }
+done
+printf 'a\0' | sort -z >/dev/null 2>&1 || { echo "schema-version: 'sort -z' is not supported" >&2; exit 2; }
 
 fail=0
 bad() { # file, message
@@ -43,6 +51,11 @@ desc=$(grep -m1 -oE 'schemaVersion [0-9]+\.[0-9]+' "$live" | grep -oE '[0-9]+\.[
 #    followed and fail. Files that are not valid UTF-8 fail.
 REQUIRED_DOCS="README.md docs/CROSS_LANGUAGE.md docs/MIGRATION.md doc/understanding-output.md"
 HIST_MARK='<!-- schema-version: historical -->'
+# A line of strict UTF-8 (RFC 3629: no overlongs, no surrogates, nothing above U+10FFFF),
+# built from octal escapes so the pattern is the same raw bytes under BSD and GNU grep (#462).
+# A line that does not match it as a whole is invalid. NUL bytes are not allowed in Markdown.
+# One printf turns the octal escapes into raw bytes.
+UTF8_LINE=$(printf '^([\001-\177]|[\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354][\200-\277][\200-\277]|\355[\200-\237][\200-\277]|[\356-\357][\200-\277][\200-\277]|\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277])*$')
 # Version mention: schemaVersion | schema_version | schema version, then up to 40 non-digits on
 # the same line, then the value.
 mention_re='schema[ _]?version[^0-9]{0,40}[0-9][0-9.]*'
@@ -90,7 +103,11 @@ matches() {
 
 check_markdown() { # file
   f=$1
-  if ! iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1; then
+  if ! cat "$f" >/dev/null 2>&1; then
+    bad "$f" "cannot read"
+    return
+  fi
+  if grep -aqvE "$UTF8_LINE" "$f"; then
     bad "$f" "is not valid UTF-8"
     return
   fi

@@ -4,6 +4,7 @@
 //! `scripts/check-schema-version.sh` (run by CI without a build) applies the same rules, and
 //! `script_agrees_on_every_case` runs it on every fixture of `CASES` below.
 
+use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -23,13 +24,17 @@ const HISTORICAL_MARK: &str = "<!-- schema-version: historical -->";
 static SCHEMA_CONST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"pub const SCHEMA_VERSION: &str = "(\d+\.\d+)";"#).unwrap());
 /// `schemaVersion` | `schema_version` | `schema version`, up to 40 non-digits, the value.
-static MENTION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)schema[ _]?version[^0-9\n]{0,40}([0-9][0-9.]*)").unwrap());
+///
+/// Both patterns are byte regexes without Unicode mode, like `grep` under `LC_ALL=C`: case
+/// folding is ASCII only (#463) and the 40-unit window counts bytes (#464).
+static MENTION: LazyLock<BytesRegex> = LazyLock::new(|| {
+    BytesRegex::new(r"(?i-u)schema[ _]?version[^0-9\n]{0,40}([0-9][0-9.]*)").unwrap()
+});
 /// currently / current [schemaVersion|schema version|version] [is] `"X.Y"`, words separated by
 /// blanks (spaces or tabs).
-static CURRENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(?:^|[^a-z])current(?:ly)?(?:[ \t]+(?:`?schema(?:version|_version|[ \t]+version)`?|version))?(?:[ \t]+is)?[ \t]*`"?([0-9][0-9.]*)"?`"#,
+static CURRENT: LazyLock<BytesRegex> = LazyLock::new(|| {
+    BytesRegex::new(
+        r#"(?i-u)(?:^|[^a-z])current(?:ly)?(?:[ \t]+(?:`?schema(?:version|_version|[ \t]+version)`?|version))?(?:[ \t]+is)?[ \t]*`"?([0-9][0-9.]*)"?`"#,
     )
     .unwrap()
 });
@@ -93,7 +98,12 @@ fn markdown_files(root: &Path) -> (Vec<String>, Vec<String>) {
     }
     let (mut files, mut links) = (Vec::new(), Vec::new());
     for dir in ["doc", "docs"] {
-        walk(root, &root.join(dir), &mut files, &mut links);
+        // A symlinked documentation root is reported, never followed (#461).
+        match std::fs::symlink_metadata(root.join(dir)) {
+            Ok(m) if m.file_type().is_symlink() => links.push(dir.to_string()),
+            Ok(_) => walk(root, &root.join(dir), &mut files, &mut links),
+            Err(_) => {}
+        }
     }
     files.sort();
     links.sort();
@@ -123,7 +133,15 @@ fn check_tree(root: &Path, version: &str) -> Vec<String> {
         problems.push(format!("{link}: is a symbolic link (not followed)"));
     }
     for rel in files {
-        let Ok(text) = std::fs::read_to_string(root.join(&rel)) else {
+        // Read errors and encoding errors are reported separately (#465).
+        let bytes = match std::fs::read(root.join(&rel)) {
+            Ok(b) => b,
+            Err(e) => {
+                problems.push(format!("{rel}: cannot read: {e}"));
+                continue;
+            }
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
             problems.push(format!("{rel}: is not valid UTF-8"));
             continue;
         };
@@ -132,8 +150,8 @@ fn check_tree(root: &Path, version: &str) -> Vec<String> {
         let mut mentions = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let at = format!("{rel}:{}", i + 1);
-            for c in CURRENT.captures_iter(line) {
-                let tok = &c[1];
+            for c in CURRENT.captures_iter(line.as_bytes()) {
+                let tok = std::str::from_utf8(&c[1]).unwrap();
                 match classify(tok) {
                     Token::Skip => {}
                     Token::Malformed => {
@@ -153,8 +171,8 @@ fn check_tree(root: &Path, version: &str) -> Vec<String> {
                 }
             }
             let historical = line.contains(HISTORICAL_MARK);
-            for c in MENTION.captures_iter(line) {
-                let tok = c[1].to_string();
+            for c in MENTION.captures_iter(line.as_bytes()) {
+                let tok = std::str::from_utf8(&c[1]).unwrap().to_string();
                 mentions.push(match classify(&tok) {
                     Token::Skip => None,
                     Token::Malformed => Some(format!(
@@ -252,6 +270,10 @@ enum Edit {
     /// Replace a file by a symbolic link to a file outside the tree that names a future
     /// version (Unix only).
     ExternalLink(&'static str),
+    /// Move a documentation root outside the tree and leave a symbolic link to it (Unix only).
+    ExternalRoot(&'static str),
+    /// Make a file unreadable (Unix only, and only when not running as root).
+    Unreadable(&'static str),
 }
 
 struct Case {
@@ -361,6 +383,92 @@ const CASES: &[Case] = &[
         expect: Some("docs/bad.md: is not valid UTF-8"),
     },
     Case {
+        name: "symbolic link as README.md (#461)",
+        edits: &[Edit::ExternalLink("README.md")],
+        expect: Some("README.md: is a symbolic link (not followed)"),
+    },
+    Case {
+        name: "symlinked docs root outside the tree (#461)",
+        edits: &[Edit::ExternalRoot("docs")],
+        expect: Some("docs: is a symbolic link (not followed)"),
+    },
+    Case {
+        name: "symlinked doc root outside the tree (#461)",
+        edits: &[Edit::ExternalRoot("doc")],
+        expect: Some("doc: is a symbolic link (not followed)"),
+    },
+    Case {
+        name: "code point above U+10FFFF (#462)",
+        edits: &[Edit::Write("docs/big.md", b"x \xf4\x90\x80\x80 y\n")],
+        expect: Some("docs/big.md: is not valid UTF-8"),
+    },
+    Case {
+        name: "overlong encoding (#462)",
+        edits: &[Edit::Write("docs/overlong.md", b"x \xc0\x80 y\n")],
+        expect: Some("docs/overlong.md: is not valid UTF-8"),
+    },
+    Case {
+        name: "UTF-16 surrogate (#462)",
+        edits: &[Edit::Write("docs/surrogate.md", b"x \xed\xa0\x80 y\n")],
+        expect: Some("docs/surrogate.md: is not valid UTF-8"),
+    },
+    Case {
+        name: "truncated sequence at the end of a line (#462)",
+        edits: &[Edit::Write("docs/truncated.md", b"x \xe2\x82\ny\n")],
+        expect: Some("docs/truncated.md: is not valid UTF-8"),
+    },
+    Case {
+        name: "valid four-byte UTF-8 passes (#462)",
+        edits: &[Edit::Write("docs/emoji.md", "max \u{10FFFF} and \u{1F600}\n".as_bytes())],
+        expect: None,
+    },
+    Case {
+        name: "unreadable file is a read error, not an encoding error (#465)",
+        edits: &[Edit::Write("docs/locked.md", b"text\n"), Edit::Unreadable("docs/locked.md")],
+        expect: Some("docs/locked.md: cannot read"),
+    },
+    Case {
+        name: "ASCII case variants are keywords (#463)",
+        edits: &[Edit::Write("docs/case.md", b"SCHEMA_VERSION 1.99 and Schema Version 1.98\n")],
+        expect: Some("docs/case.md:1: names schemaVersion 1.99, newer than 1.49"),
+    },
+    Case {
+        name: "Unicode lookalike is not a keyword (#463)",
+        edits: &[Edit::Write("docs/long-s.md", "\u{17F}chemaVersion 1.99\n".as_bytes())],
+        expect: None,
+    },
+    Case {
+        name: "window of 40 bytes reaches the value (#464)",
+        edits: &[Edit::Write(
+            "docs/window40.md",
+            "schemaVersion \u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9} 1.99\n".as_bytes(),
+        )],
+        expect: Some("docs/window40.md:1: names schemaVersion 1.99, newer than 1.49"),
+    },
+    Case {
+        name: "41 bytes are outside the window even as 21 characters (#464)",
+        edits: &[Edit::Write(
+            "docs/window41.md",
+            "schemaVersion \u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}1.99\n".as_bytes(),
+        )],
+        expect: None,
+    },
+    Case {
+        name: "supported prose: keyword, colon, value (#466)",
+        edits: &[Edit::Write("docs/prose1.md", b"The schema version: 1.99.\n")],
+        expect: Some("docs/prose1.md:1: names schemaVersion 1.99, newer than 1.49"),
+    },
+    Case {
+        name: "unsupported prose: value before the keyword (#466)",
+        edits: &[Edit::Write("docs/prose2.md", b"Version 1.99 of the schema is planned.\n")],
+        expect: None,
+    },
+    Case {
+        name: "unsupported prose: value on the next line (#466)",
+        edits: &[Edit::Write("docs/prose3.md", b"The next schemaVersion will be\n1.99.\n")],
+        expect: None,
+    },
+    Case {
         name: "symbolic link to a file outside the tree",
         edits: &[Edit::ExternalLink("docs/link.md")],
         expect: Some("docs/link.md: is a symbolic link (not followed)"),
@@ -414,6 +522,36 @@ fn fixture(case: &Case) -> Option<Fixture> {
                 s.extend_from_slice(text.as_bytes());
                 put(root, rel, &s);
             }
+            Edit::ExternalRoot(dir) => {
+                #[cfg(unix)]
+                {
+                    let moved = f.outside.path().join(dir);
+                    std::fs::rename(root.join(dir), &moved).unwrap();
+                    std::os::unix::fs::symlink(&moved, root.join(dir)).unwrap();
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = dir;
+                    return None;
+                }
+            }
+            Edit::Unreadable(rel) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let p = root.join(rel);
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+                    if std::fs::read(&p).is_ok() {
+                        // Running as root: the file stays readable, so the case cannot be built.
+                        return None;
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = rel;
+                    return None;
+                }
+            }
             Edit::ExternalLink(rel) => {
                 #[cfg(unix)]
                 {
@@ -458,44 +596,61 @@ fn checker_handles_every_case() {
 fn script_agrees_on_every_case() {
     use std::process::Command;
     let script = Path::new(ROOT).join("scripts/check-schema-version.sh");
-    for case in CASES {
-        let Some(f) = fixture(case) else { continue };
-        let dir = f.tree.path().join("scripts");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(&script, dir.join("check-schema-version.sh")).unwrap();
-        let out = Command::new("bash")
-            .arg(dir.join("check-schema-version.sh"))
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let problems: Vec<String> = stderr
-            .lines()
-            .filter_map(|l| l.strip_prefix("schema-version: "))
-            .filter(|l| !l.starts_with("FAILED"))
-            .map(str::to_string)
+    // Each case has its own temporary tree, so the script runs on all of them in parallel.
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = CASES
+            .iter()
+            .map(|case| {
+                let script = &script;
+                scope.spawn(move || {
+                    let Some(f) = fixture(case) else { return };
+                    let dir = f.tree.path().join("scripts");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::copy(script, dir.join("check-schema-version.sh")).unwrap();
+                    let out = Command::new("bash")
+                        .arg(dir.join("check-schema-version.sh"))
+                        .output()
+                        .unwrap();
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let mut problems: Vec<String> = stderr
+                        .lines()
+                        .filter_map(|l| l.strip_prefix("schema-version: "))
+                        .filter(|l| !l.starts_with("FAILED"))
+                        .map(str::to_string)
+                        .collect();
+                    let expected_code = if case.expect.is_some() { 1 } else { 0 };
+                    assert_eq!(
+                        out.status.code(),
+                        Some(expected_code),
+                        "script, {}: {stderr}",
+                        case.name
+                    );
+                    assert!(
+                        !stderr.contains("syntax error") && !stderr.contains("value too great"),
+                        "script, {}: {stderr}",
+                        case.name
+                    );
+                    check_case(case, &problems, "script");
+                    // Same set of problems as the Rust checker. Rust adds the OS error after
+                    // "cannot read"; the script reports only the fact.
+                    let mut rust: Vec<String> = check_tree(f.tree.path(), "1.49")
+                        .into_iter()
+                        .map(|p| match p.find(": cannot read: ") {
+                            Some(i) => format!("{}: cannot read", &p[..i]),
+                            None => p,
+                        })
+                        .collect();
+                    rust.sort();
+                    problems.sort();
+                    assert_eq!(problems, rust, "rust and script disagree on {}", case.name);
+                })
+            })
             .collect();
-        let expected_code = if case.expect.is_some() { 1 } else { 0 };
-        assert_eq!(
-            out.status.code(),
-            Some(expected_code),
-            "script, {}: {stderr}",
-            case.name
-        );
-        assert!(
-            !stderr.contains("syntax error") && !stderr.contains("value too great"),
-            "script, {}: {stderr}",
-            case.name
-        );
-        check_case(case, &problems, "script");
-        // Same set of problems as the Rust checker.
-        let mut rust = check_tree(f.tree.path(), "1.49");
-        let mut script_problems = problems.clone();
-        rust.sort();
-        script_problems.sort();
-        assert_eq!(
-            script_problems, rust,
-            "rust and script disagree on {}",
-            case.name
-        );
-    }
+        let failed = handles
+            .into_iter()
+            .map(|h| h.join())
+            .filter(Result::is_err)
+            .count();
+        assert_eq!(failed, 0, "{failed} case(s) failed; see the panics above");
+    });
 }
