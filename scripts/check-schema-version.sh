@@ -47,6 +47,16 @@ for f in README.md docs/CROSS_LANGUAGE.md docs/MIGRATION.md doc/understanding-ou
   done
 done
 
+# 2b. No Markdown file names a schemaVersion newer than the current one.
+newer() { # a b: true when version a > version b
+  [ "${1%%.*}" -gt "${2%%.*}" ] || { [ "${1%%.*}" -eq "${2%%.*}" ] && [ "${1#*.}" -gt "${2#*.}" ]; }
+}
+for f in README.md $(find doc docs -name '*.md' | sort); do
+  for v in $(grep -oE 'schemaVersion[^0-9]{0,12}[0-9]+\.[0-9]+' "$f" | grep -oE '[0-9]+\.[0-9]+$'); do
+    newer "$v" "$version" && bad "$f" "names schemaVersion $v, newer than $version"
+  done
+done
+
 # 3. Contract spec header ("schemaVersion X.Y;" on the status line).
 spec=docs/specs/output-schema-contract.md
 v=$(grep -m1 -oE 'schemaVersion [0-9]+\.[0-9]+;' "$spec" | grep -oE '[0-9]+\.[0-9]+')
