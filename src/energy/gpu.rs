@@ -84,6 +84,8 @@ pub trait GpuBackend: Send + Sync {
 struct DynLib(usize);
 
 impl DynLib {
+    /// Opens the first candidate that loads (see [`NVML_LIBS`], [`AMDSMI_LIBS`]: absolute
+    /// vendor paths first, then the soname).
     #[cfg(unix)]
     fn open_first(names: &[&str]) -> Option<Self> {
         for name in names {
@@ -100,6 +102,45 @@ impl DynLib {
     #[cfg(not(unix))]
     fn open_first(_names: &[&str]) -> Option<Self> {
         None
+    }
+
+    /// Path of the file that provides `symbol`, as reported by `dladdr`. `None` when the
+    /// symbol or the path cannot be obtained.
+    #[cfg(unix)]
+    fn loaded_path(&self, symbol: &str) -> Option<String> {
+        let c = CString::new(symbol).ok()?;
+        // SAFETY: `self.0` is a live handle from `dlopen`; `c` is NUL-terminated.
+        let p = unsafe { libc::dlsym(self.0 as *mut c_void, c.as_ptr()) };
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: `Dl_info` is plain data that `dladdr` fills; `dli_fname`, when non-null, is
+        // a NUL-terminated string owned by the loader and copied before returning.
+        unsafe {
+            let mut info: libc::Dl_info = std::mem::zeroed();
+            if libc::dladdr(p, &mut info) == 0 || info.dli_fname.is_null() {
+                return None;
+            }
+            Some(
+                std::ffi::CStr::from_ptr(info.dli_fname)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn loaded_path(&self, _symbol: &str) -> Option<String> {
+        None
+    }
+
+    /// Prints the file actually loaded to stderr. There is no verbose mode, so this is one
+    /// `Note:` line per backend (same approach as the `PERFRATIO_VALGRIND` note).
+    fn report_loaded(&self, backend: &str, symbol: &str) {
+        match self.loaded_path(symbol) {
+            Some(path) => eprintln!("Note: --gpu: {backend} loaded from {path}"),
+            None => eprintln!("Note: --gpu: {backend} loaded (path unknown)"),
+        }
     }
 
     /// # Safety
@@ -125,7 +166,16 @@ impl DynLib {
 // NVIDIA NVML
 // ---------------------------------------------------------------------------------------
 
-const NVML_LIBS: &[&str] = &["libnvidia-ml.so.1", "libnvidia-ml.so"];
+/// Candidates in load order: fixed vendor paths first, then the sonames (loader search path).
+const NVML_LIBS: &[&str] = &[
+    "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
+    "/usr/lib64/libnvidia-ml.so.1",
+    "/usr/lib/libnvidia-ml.so.1",
+    "/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1",
+    "/usr/lib/arm-linux-gnueabihf/libnvidia-ml.so.1",
+    "libnvidia-ml.so.1",
+    "libnvidia-ml.so",
+];
 const NVML_SUCCESS: c_int = 0;
 
 /// `nvmlUtilization_t`
@@ -178,6 +228,7 @@ impl NvmlBackend {
         }
         let lib = DynLib::open_first(NVML_LIBS).ok_or(GpuError::LibraryNotFound)?;
         let api = NvmlApi::resolve(&lib).ok_or(GpuError::InitFailed)?;
+        lib.report_loaded("NVML", "nvmlInit_v2");
         // `DynLib` has no `Drop`: the library stays loaded and the pointers stay valid.
         Self::from_api(api)
     }
@@ -250,7 +301,8 @@ impl GpuBackend for NvmlBackend {
 // AMD SMI
 // ---------------------------------------------------------------------------------------
 
-const AMDSMI_LIBS: &[&str] = &["libamd_smi.so", "/opt/rocm/lib/libamd_smi.so"];
+/// Candidates in load order: fixed vendor path first, then the soname.
+const AMDSMI_LIBS: &[&str] = &["/opt/rocm/lib/libamd_smi.so", "libamd_smi.so"];
 /// `AMDSMI_STATUS_SUCCESS`
 const AMDSMI_SUCCESS: c_int = 0;
 /// `AMDSMI_INIT_AMD_GPUS`
@@ -308,6 +360,7 @@ impl AmdSmiBackend {
         }
         let lib = DynLib::open_first(AMDSMI_LIBS).ok_or(GpuError::LibraryNotFound)?;
         let api = AmdSmiApi::resolve(&lib).ok_or(GpuError::InitFailed)?;
+        lib.report_loaded("AMD SMI", "amdsmi_init");
         Self::from_api(api)
     }
 
@@ -619,6 +672,34 @@ mod tests {
     use super::*;
     use crate::energy::MockEnergySampler;
     use std::sync::Mutex;
+
+    // ----- library load order ---------------------------------------------------------
+    #[test]
+    fn candidates_try_absolute_vendor_paths_before_the_soname() {
+        for libs in [NVML_LIBS, AMDSMI_LIBS] {
+            let first_soname = libs.iter().position(|l| !l.starts_with('/')).unwrap();
+            assert!(first_soname > 0);
+            assert!(libs[..first_soname].iter().all(|l| l.starts_with('/')));
+            assert!(libs[first_soname..].iter().all(|l| !l.starts_with('/')));
+        }
+        assert_eq!(NVML_LIBS[0], "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1");
+        assert!(NVML_LIBS.contains(&"/usr/lib64/libnvidia-ml.so.1"));
+        assert!(NVML_LIBS.contains(&"/usr/lib/libnvidia-ml.so.1"));
+        assert!(NVML_LIBS.contains(&"/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1"));
+        assert_eq!(
+            AMDSMI_LIBS,
+            ["/opt/rocm/lib/libamd_smi.so", "libamd_smi.so"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn loaded_path_reports_the_file_behind_a_resolved_symbol() {
+        let lib = DynLib::open_first(&["/nonexistent/libc.so.6", "libc.so.6"]).expect("libc");
+        let path = lib.loaded_path("getpid").expect("dladdr path");
+        assert!(path.contains("libc.so"), "{path}");
+        assert!(lib.loaded_path("perfratio_no_such_symbol").is_none());
+    }
 
     // ----- fake NVML -------------------------------------------------------------------
     // Process-global state is unavoidable for `extern "C"` fns; tests that use it hold LOCK.

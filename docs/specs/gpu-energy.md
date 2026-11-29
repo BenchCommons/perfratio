@@ -42,12 +42,28 @@ dependency and no new crate. Libraries tried (first hit per vendor wins, both ca
 
 ### Library loading
 
-The vendor libraries are opened with `dlopen` by soname (`libnvidia-ml.so.1`, `libamd_smi.so`,
-then `/opt/rocm/lib/libamd_smi.so`), with `RTLD_NOW | RTLD_LOCAL`. The dynamic loader search
-order applies: `RPATH`, `LD_LIBRARY_PATH`, `RUNPATH`, `ld.so.cache`, then the default
-directories. A library found earlier in `LD_LIBRARY_PATH` runs its constructors inside the
-perfratio process. Do not run `--gpu` (often with `--energy` and elevated privileges) with an
-untrusted `LD_LIBRARY_PATH`. A symbol of an unexpected size makes the backend unavailable
+The vendor libraries are opened with `dlopen` and `RTLD_NOW | RTLD_LOCAL`. Candidates are
+tried in this order, and the first that loads wins:
+
+1. NVML: `/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1`, `/usr/lib64/libnvidia-ml.so.1`,
+   `/usr/lib/libnvidia-ml.so.1`, `/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1`,
+   `/usr/lib/arm-linux-gnueabihf/libnvidia-ml.so.1`, then the sonames `libnvidia-ml.so.1`,
+   `libnvidia-ml.so`.
+2. AMD SMI: `/opt/rocm/lib/libamd_smi.so`, then the soname `libamd_smi.so`.
+
+A bare soname falls back to the dynamic loader search order (`RPATH`, `LD_LIBRARY_PATH`,
+`RUNPATH`, `ld.so.cache`, default directories), so a library found earlier in
+`LD_LIBRARY_PATH` can still run its constructors inside the perfratio process when no fixed
+path exists. Do not run `--gpu` (often with `--energy` and elevated privileges) with an
+untrusted `LD_LIBRARY_PATH`. There is no override variable for the library path.
+
+After a successful load, perfratio prints the file actually loaded to stderr, obtained with
+`dladdr` on a resolved symbol: `Note: --gpu: NVML loaded from <path>`. There is no verbose
+mode, so the line is always printed once per backend. The JSON export is unchanged (no new
+field, no contract change). On macOS and Windows the behaviour is as before (no GPU
+backends).
+
+A symbol of an unexpected size makes the backend unavailable
 with a reason; it does not panic (audit L4).
 
 ### Degradation
