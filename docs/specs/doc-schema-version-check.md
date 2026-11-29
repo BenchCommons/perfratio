@@ -11,35 +11,53 @@ expect, so a stale number in the docs is a contract bug even when the code is ri
 ## Contract
 
 `SCHEMA_VERSION` in `src/export/json.rs` is the only source of the current version. Two checks
-compare the docs with it and fail CI when they disagree:
+apply the same rules and fail CI when a doc disagrees:
 
 - `scripts/check-schema-version.sh`, run by the `Schema version` workflow on every pull request
-  and on `master`. It needs no build.
+  and on `master`. It needs no build and runs on Bash 3.2 with BSD or GNU tools.
 - `tests/doc_versions_tests.rs`, run by `cargo test` in the CICD workflow.
 
-Both apply the same rules:
+Files checked: `README.md` and every `*.md` under `doc/` and `docs/`, recursively, including
+names with spaces.
 
-1. `README.md`, `docs/CROSS_LANGUAGE.md`, `docs/MIGRATION.md` and `doc/understanding-output.md`
-   each state the current version at least once with an explicit phrase: currently `"X.Y"`,
-   the current version is `"X.Y"`, or the current `schemaVersion` is `"X.Y"`.
-2. Every such phrase, in those files and in any other Markdown file under `doc/` and `docs/`,
-   names `SCHEMA_VERSION`.
-3. No Markdown file names a `schemaVersion` newer than `SCHEMA_VERSION` (for example a
-   version two minors ahead of what the code emits). Older versions are allowed, because the
-   docs record when each field was added.
-4. The schema snapshot `docs/schema/<SCHEMA_VERSION>/` matches the live schema (unchanged from
+Definitions:
+
+- A *version mention* is `schemaVersion`, `schema_version` or "schema version" (any case,
+  optional backticks or quotes) followed on the same line, within 16 non-digit characters, by a
+  number such as `1.49`.
+- A *current statement* is "currently", or "current" optionally followed by `schemaVersion`,
+  "schema version" or "version" and "is", then `` `"X.Y"` ``, for example currently `"1.49"`
+  or the current `schemaVersion` is `"1.49"`.
+- A value is valid when it is `MAJOR.MINOR` with 1 to 4 digits in each part. A value with a
+  third part (`1.2.3`) or with longer parts is malformed. A bare number (an issue id such as
+  `#240`) or a wildcard such as `1.x` is not a version and is ignored.
+
+Rules:
+
+1. A malformed value fails, in any file.
+2. Every current statement, in any file, names `SCHEMA_VERSION`.
+3. In the four required docs, `README.md`, `docs/CROSS_LANGUAGE.md`, `docs/MIGRATION.md` and
+   `doc/understanding-output.md`, every version mention names `SCHEMA_VERSION`, lower or
+   higher values both fail. A mention that records history (for example "added in
+   schemaVersion 1.40") must carry the marker `<!-- schema-version: historical -->` on the
+   same line, which allows an older value. Each required doc has at least one current
+   statement.
+4. In every other Markdown file a version mention may name an older value, because specs record
+   when each field was added, but never a newer one.
+5. The schema snapshot `docs/schema/<SCHEMA_VERSION>/` matches the live schema (unchanged from
    #319).
-
-Historical mentions such as "added in 1.12" are free text and are not checked against the
-current version, only against rule 3.
 
 The check changes no output, so the JSON export contract is unchanged.
 
 ## Tests
 
-`tests/doc_versions_tests.rs` has one test per required file, a test for the "newer than
-current" rule, and, on Unix, a test that runs `scripts/check-schema-version.sh` on a copy of the
-repository with a stale `README.md` and expects it to fail and name the file.
+`tests/doc_versions_tests.rs` checks the repository (one test per required doc and one for all
+files) and builds small fixture trees for each regression case: a lower stale value in a
+required doc, the historical marker, a stale current statement in a nested spec, a future value
+in a nested path, a file name with spaces, an oversized and a malformed value, a required doc
+without any version, and issue numbers or `1.x` that must be ignored. On Unix it also runs
+`scripts/check-schema-version.sh` on the same fixtures and expects the same failures, with no
+shell arithmetic error.
 
 ## Not in scope
 

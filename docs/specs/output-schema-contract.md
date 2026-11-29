@@ -357,7 +357,7 @@ perfratio -N --warmup auto --first-run=separate \
   `SHA256SUMS`. Not done: a `$schema` field in the export and `--print-schema`.
 
 ## Acceptance Criteria
-- [x] Every `--export-json` file starts with `"schemaVersion"` (currently `"1.11"`).
+- [x] Every `--export-json` file starts with `"schemaVersion"` (1.11 when this item landed).
 - [x] `docs/schema/perfratio-export.schema.json` exists, and `cargo test` validates exports
       against it (with and without `--energy`, `--output-metric`, `--first-run=separate`,
       `--parameter-scan`, Ctrl-C and more).
