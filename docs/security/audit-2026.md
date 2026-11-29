@@ -209,7 +209,7 @@ injection from untrusted data (M2, M4) and disclosure of secrets in shareable fi
 - Partly covered: `AMDSMI_LIBS` (`gpu.rs:251`) already lists
   `/opt/rocm/lib/libamd_smi.so` as a second candidate, but only after the bare soname.
   `NVML_LIBS` has only sonames.
-- State: código feito em #<PR>: absolute vendor paths are tried before the soname, and the
+- State: código feito em #459: absolute vendor paths are tried before the soname, and the
   loaded file is printed to stderr (`dladdr`). Validação em GPU real pendente em #439.
   Not done: refusing a group/other-writable file as root.
 - Recommendation: try fixed absolute system paths first (for example
@@ -298,7 +298,7 @@ code. Only the items below are not fixed.
 
 | Item | Why it stays | Tracking |
 |---|---|---|
-| L4 `dlopen` by soname | Código feito em #<PR>; validação em GPU real pendente (needs NVIDIA/AMD hardware) | [#439](https://github.com/BenchCommons/perfratio/issues/439) |
+| L4 `dlopen` by soname | Código feito em #459; validação em GPU real pendente (needs NVIDIA/AMD hardware) | [#439](https://github.com/BenchCommons/perfratio/issues/439) |
 | L5 PID reuse window in `--membw` | Wrong placement data only; needs NUMA hardware | [#440](https://github.com/BenchCommons/perfratio/issues/440) |
 | Private vulnerability reporting; winget identifier | Repository settings, external | [#441](https://github.com/BenchCommons/perfratio/issues/441) |
 | Energy (RAPL) on bare metal | Hardware (CI covers time and memory only) | [#337](https://github.com/BenchCommons/perfratio/issues/337) |
