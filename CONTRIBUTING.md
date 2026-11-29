@@ -37,5 +37,15 @@ To bump the version, change `SCHEMA_VERSION` first, then fix what the script rep
 - The status line of `docs/specs/output-schema-contract.md`.
 - Tests that assert the current `schemaVersion` literally.
 
+The script reads `README.md` and every `*.md` under `doc/` and `docs/`. In the four docs above,
+every `schemaVersion` value must be the current one; mark a mention that records history with
+`<!-- schema-version: historical -->` on the same line. Elsewhere a value may be older but not
+newer. Malformed values, unreadable files, files that are not strict UTF-8 and symbolic links
+(including a linked `doc/` or `docs/`) fail everywhere. Keywords match ASCII case-insensitively
+and the value must follow the keyword on the same line within 40 bytes; other phrasings are
+not checked (see the spec for the supported forms).
+`tests/doc_versions_tests.rs` applies the same rules under `cargo test` (see
+`docs/specs/doc-schema-version-check.md`).
+
 When several pull requests bump the version, the one merged later renumbers on rebase
 and reruns the script.

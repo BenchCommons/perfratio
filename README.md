@@ -232,7 +232,7 @@ replaces by `[redacted]` the values of `--setup`, `--prepare`, `--conclude` and 
 values of `--meta` and `--label` with a secret key (also with `--no-redact-meta`), the values of
 `--parameter-list` parameters with a secret name, the arguments of `--shell`, and the arguments of
 the benchmarked commands (`curl [redacted]`), also in `results[].command`. `results[].command_hash`
-(`sha256:<hex>` of the original command, schemaVersion 1.49) lets `--compare` still match results,
+(`sha256:<hex>` of the original command, added in schemaVersion 1.49) <!-- schema-version: historical --> lets `--compare` still match results,
 so a redacted export is a valid baseline. Not redacted: the program word, a secret in a free-text
 `--command-name`, environment variables read by the command, and the terminal output. See
 [docs/specs/command-line-redaction.md](docs/specs/command-line-redaction.md).

@@ -61,7 +61,7 @@ The current `schemaVersion` is `"1.49"`. perfratio writes run metadata under a t
 |---|---|
 | `perfratio` metadata key | merged |
 | Per-result `user_times`, `system_times`, `median`, `percentiles`, `geometric_mean`, `relative_speed`, `first_run`, `custom_metrics`, per-run parameters | merged |
-| `"schemaVersion"` as the first key | 1.0 |
+| `"schemaVersion"` as the first key | 1.0 <!-- schema-version: historical --> |
 | `perfratio.measurements` with `time`, `memory`, `energy`, `resources` set to `measured`, `unavailable` or `not_requested`, plus `energy_unavailable_reason` | 1.0 |
 | Top-level `metric` and per-result `primary_metric` (`--metric`) | 1.1 |
 | `idle_watts` and `mean_net_energy_joules` (`--energy-baseline`) | 1.1 |
