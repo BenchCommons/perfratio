@@ -57,6 +57,15 @@ block on every Linux export. `--import-json` ignores the flag.
 sample with an overflowing value is dropped, with one warning on stderr per sampler; the run
 degrades like a too-short run (`numa` unavailable if no valid sample remains). No export change.
 
+### PID reuse (#440, L5)
+`Sampler::spawn` reads the start time of the process (`/proc/<pid>/stat`, field 22, counted after
+the last `)` because `comm` may hold spaces and parentheses) before the thread starts. After each
+`numa_maps` read the sampler reads the start time again. If it differs or `stat` is gone, the PID
+was reused or the process exited: that sample is dropped and sampling stops, keeping only samples
+already validated. If the start time cannot be read at spawn, nothing is sampled (`numa`
+unavailable). `pidfd_open` is not used: the start time is portable across kernels and enough for
+placement data. A small window remains between the two reads. No export change.
+
 ### Topology
 `perfratio.environment.numa_topology`: from `/sys/devices/system/node/node<N>/`:
 `cpulist`, `meminfo` (`MemTotal`), `distance` (ACPI SLIT). Each field is omitted when its file

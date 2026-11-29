@@ -304,39 +304,78 @@ pub struct Sampler {
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
+/// Start time (clock ticks since boot, field 22) from the text of `/proc/<pid>/stat`. `comm`
+/// (field 2) may contain spaces and parentheses, so the fields are counted after the last `)`.
+pub fn parse_start_time(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // `rest` starts at field 3 (state), so field 22 is the 20th token
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn read_start_time(pid: u32) -> Option<u64> {
+    parse_start_time(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// Polling loop of the sampler, with the readers injected. A sample is used only if the start
+/// time read after `numa_maps` equals `start`; otherwise the PID was reused (or the process is
+/// gone), so the sample is dropped and sampling stops.
+fn sample_loop(
+    pid: u32,
+    start: u64,
+    read_maps: impl Fn() -> Option<String>,
+    read_start: impl Fn() -> Option<u64>,
+    stop: &std::sync::atomic::AtomicBool,
+    poll: std::time::Duration,
+) -> Option<BTreeMap<u32, u64>> {
+    let mut best: Option<(u64, BTreeMap<u32, u64>)> = None;
+    let mut warned = false;
+    loop {
+        if let Some(text) = read_maps() {
+            if read_start() != Some(start) {
+                break;
+            }
+            let (sample, overflow) = parse_numa_maps_checked(&text);
+            if overflow {
+                // the kernel reported values that do not fit: drop the sample
+                if !std::mem::replace(&mut warned, true) {
+                    eprintln!(
+                        "{} NUMA placement skipped: a value in /proc/{pid}/numa_maps \
+                         overflows 64 bits.",
+                        crate::output::colors::yellow("Warning:")
+                    );
+                }
+            } else {
+                let total = sample.values().fold(0u64, |a, b| a.saturating_add(*b));
+                if total > 0 && best.as_ref().is_none_or(|(t, _)| total >= *t) {
+                    best = Some((total, sample));
+                }
+            }
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(poll);
+    }
+    best.map(|(_, sample)| sample)
+}
+
 impl Sampler {
     pub fn spawn(pid: u32) -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = std::sync::Arc::clone(&stop);
+        // captured before the thread starts; without it no sample can be trusted
+        let start = read_start_time(pid);
         let handle = std::thread::spawn(move || {
+            let start = start?;
             let path = format!("/proc/{pid}/numa_maps");
-            let mut best: Option<(u64, BTreeMap<u32, u64>)> = None;
-            let mut warned = false;
-            loop {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    let (sample, overflow) = parse_numa_maps_checked(&text);
-                    if overflow {
-                        // the kernel reported values that do not fit: drop the sample
-                        if !std::mem::replace(&mut warned, true) {
-                            eprintln!(
-                                "{} NUMA placement skipped: a value in /proc/{pid}/numa_maps \
-                                 overflows 64 bits.",
-                                crate::output::colors::yellow("Warning:")
-                            );
-                        }
-                    } else {
-                        let total = sample.values().fold(0u64, |a, b| a.saturating_add(*b));
-                        if total > 0 && best.as_ref().is_none_or(|(t, _)| total >= *t) {
-                            best = Some((total, sample));
-                        }
-                    }
-                }
-                if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(POLL);
-            }
-            best.map(|(_, sample)| sample)
+            sample_loop(
+                pid,
+                start,
+                || std::fs::read_to_string(&path).ok(),
+                || read_start_time(pid),
+                &flag,
+                POLL,
+            )
         });
         Sampler {
             stop,
@@ -865,6 +904,70 @@ mod tests {
         let (nodes, _) = parse_numa_maps_checked(&text);
         assert_eq!(nodes[&0], u64::MAX);
         assert!(!parse_numa_maps_checked("a d N0=2").1);
+    }
+
+    #[test]
+    fn start_time_is_field_22_even_with_odd_comm() {
+        let tail = "S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 20 21";
+        for comm in ["bash", "a b c", "x) S 1 (y", "((", "a )b( c)"] {
+            let line = format!("42 ({comm}) {tail}");
+            assert_eq!(parse_start_time(&line), Some(987654), "{comm}");
+        }
+        assert_eq!(parse_start_time("42 (bash) S 1 2"), None);
+        assert_eq!(parse_start_time("garbage"), None);
+        assert_eq!(
+            parse_start_time("42 (bash) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 x"),
+            None
+        );
+    }
+
+    fn maps() -> Option<String> {
+        Some("00400000 default anon=5 dirty=5 N0=5 kernelpagesize_kB=4\n".into())
+    }
+
+    #[test]
+    fn sample_loop_keeps_samples_while_start_time_matches() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let got = sample_loop(1, 7, maps, || Some(7), &stop, std::time::Duration::ZERO);
+        assert_eq!(got.unwrap().get(&0), Some(&(5 * 4096)));
+    }
+
+    #[test]
+    fn sample_loop_drops_the_sample_when_the_pid_was_reused() {
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let got = sample_loop(1, 7, maps, || Some(8), &stop, std::time::Duration::ZERO);
+        assert!(got.is_none());
+        let got = sample_loop(1, 7, maps, || None, &stop, std::time::Duration::ZERO);
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn sample_loop_stops_at_the_first_mismatch_and_keeps_earlier_samples() {
+        use std::cell::Cell;
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let n = Cell::new(0);
+        let start = || {
+            n.set(n.get() + 1);
+            Some(if n.get() < 3 { 7 } else { 9 })
+        };
+        let got = sample_loop(1, 7, maps, start, &stop, std::time::Duration::ZERO);
+        assert_eq!(n.get(), 3);
+        assert!(got.is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn own_start_time_is_readable_and_stable() {
+        let pid = std::process::id();
+        let a = read_start_time(pid).expect("stat");
+        assert_eq!(read_start_time(pid), Some(a));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sampler_of_a_missing_pid_gives_nothing() {
+        // a pid above pid_max is never alive
+        assert!(Sampler::spawn(u32::MAX - 1).finish().is_none());
     }
 
     fn run(read: Option<u64>, write: Option<u64>, nodes: &[(u32, u64)]) -> Option<Run> {
