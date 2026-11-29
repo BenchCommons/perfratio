@@ -43,13 +43,21 @@ dependency and no new crate. Libraries tried (first hit per vendor wins, both ca
 ### Library loading
 
 The vendor libraries are opened with `dlopen` and `RTLD_NOW | RTLD_LOCAL`. Candidates are
-tried in this order, and the first that loads wins:
+tried in this order, and the first that loads **and initialises** wins:
 
 1. NVML: `/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1`, `/usr/lib64/libnvidia-ml.so.1`,
    `/usr/lib/libnvidia-ml.so.1`, `/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1`,
    `/usr/lib/arm-linux-gnueabihf/libnvidia-ml.so.1`, then the sonames `libnvidia-ml.so.1`,
    `libnvidia-ml.so`.
 2. AMD SMI: `/opt/rocm/lib/libamd_smi.so`, then the soname `libamd_smi.so`.
+
+Fallback (#439): a candidate that loads but fails to initialise (for example an old
+`libnvidia-ml.so.1` at a fixed path that reports "Driver/library version mismatch", missing
+symbols, or no devices) is closed with `dlclose`, a short `Note: --gpu: <backend> from <path>
+unusable (<reason>), trying next` goes to stderr, and the next candidate is tried, ending with the
+soname. The `loaded from` note below is printed only for the library that initialised. If every
+candidate fails, the most informative error is reported (no devices, then init failed, then
+library not found). A fixed path therefore wins only when it works.
 
 A bare soname falls back to the dynamic loader search order (`RPATH`, `LD_LIBRARY_PATH`,
 `RUNPATH`, `ld.so.cache`, default directories), so a library found earlier in
@@ -90,7 +98,8 @@ ignores unknown keys is unaffected. The description of `energy_domains_joules` n
   function-pointer tables (init order and shutdown, device enumeration, mJ to J, uJ conversion,
   unsupported devices, `u32::MAX` activity, init failure vs. no devices), the sampler (domain
   naming across backends, host total untouched, dummy host, counter reset), and graceful absence
-  of the libraries on the test host.
+  of the libraries on the test host, and the candidate fallback (`load_first` with an injected
+  attempt: failing candidate falls through to the soname, first success stops, best error wins).
 - `tests/json_schema_tests.rs`: `--debug-mode --gpu` uses a simulated backend (2 devices, 2 J,
   60 %); the strict schema accepts the output, and the fields are absent without `--gpu`.
 

@@ -104,6 +104,17 @@ impl DynLib {
         None
     }
 
+    /// Unloads the library. Only for a candidate whose init failed: no pointer taken from it
+    /// is used afterwards.
+    #[cfg(unix)]
+    fn close(self) {
+        // SAFETY: `self.0` is a live handle from `dlopen`, consumed here.
+        unsafe { libc::dlclose(self.0 as *mut c_void) };
+    }
+
+    #[cfg(not(unix))]
+    fn close(self) {}
+
     /// Path of the file that provides `symbol`, as reported by `dladdr`. `None` when the
     /// symbol or the path cannot be obtained.
     #[cfg(unix)]
@@ -159,6 +170,61 @@ impl DynLib {
     #[cfg(not(unix))]
     unsafe fn sym<T: Copy>(&self, _name: &str) -> Option<T> {
         None
+    }
+}
+
+/// Tries each candidate in order with `attempt` and returns the first backend that
+/// initialises. A candidate that fails (not found, symbols missing, init error such as a
+/// driver/library version mismatch, no devices) does not stop the search: the next one,
+/// ending with the soname, is tried. When all fail, the most informative error is returned
+/// (see `GpuError::rank`).
+fn load_first<T>(
+    names: &[&str],
+    mut attempt: impl FnMut(&str) -> Result<T, GpuError>,
+) -> Result<T, GpuError> {
+    let mut best = GpuError::LibraryNotFound;
+    for name in names {
+        match attempt(name) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                if e.rank() > best.rank() {
+                    best = e;
+                }
+            }
+        }
+    }
+    Err(best)
+}
+
+/// One candidate for [`load_first`]: opens `name`, resolves and initialises it. The library
+/// is closed when it does not initialise, and the `Note:` is printed only for the one that
+/// does.
+fn load_candidate<A, B>(
+    backend: &str,
+    symbol: &str,
+    name: &str,
+    resolve: impl FnOnce(&DynLib) -> Option<A>,
+    init: impl FnOnce(A) -> Result<B, GpuError>,
+) -> Result<B, GpuError> {
+    let lib = DynLib::open_first(&[name]).ok_or(GpuError::LibraryNotFound)?;
+    let Some(api) = resolve(&lib) else {
+        lib.close();
+        return Err(GpuError::InitFailed);
+    };
+    match init(api) {
+        Ok(b) => {
+            // `DynLib` has no `Drop`: the library stays loaded and the pointers stay valid.
+            lib.report_loaded(backend, symbol);
+            Ok(b)
+        }
+        Err(e) => {
+            eprintln!(
+                "Note: --gpu: {backend} from {name} unusable ({}), trying next",
+                e.as_str()
+            );
+            lib.close();
+            Err(e)
+        }
     }
 }
 
@@ -226,11 +292,15 @@ impl NvmlBackend {
         if cfg!(not(unix)) {
             return Err(GpuError::UnsupportedPlatform);
         }
-        let lib = DynLib::open_first(NVML_LIBS).ok_or(GpuError::LibraryNotFound)?;
-        let api = NvmlApi::resolve(&lib).ok_or(GpuError::InitFailed)?;
-        lib.report_loaded("NVML", "nvmlInit_v2");
-        // `DynLib` has no `Drop`: the library stays loaded and the pointers stay valid.
-        Self::from_api(api)
+        load_first(NVML_LIBS, |name| {
+            load_candidate(
+                "NVML",
+                "nvmlInit_v2",
+                name,
+                NvmlApi::resolve,
+                Self::from_api,
+            )
+        })
     }
 
     /// Initialises NVML through `api` and enumerates the devices.
@@ -358,10 +428,15 @@ impl AmdSmiBackend {
         if cfg!(not(unix)) {
             return Err(GpuError::UnsupportedPlatform);
         }
-        let lib = DynLib::open_first(AMDSMI_LIBS).ok_or(GpuError::LibraryNotFound)?;
-        let api = AmdSmiApi::resolve(&lib).ok_or(GpuError::InitFailed)?;
-        lib.report_loaded("AMD SMI", "amdsmi_init");
-        Self::from_api(api)
+        load_first(AMDSMI_LIBS, |name| {
+            load_candidate(
+                "AMD SMI",
+                "amdsmi_init",
+                name,
+                AmdSmiApi::resolve,
+                Self::from_api,
+            )
+        })
     }
 
     /// Initialises AMD SMI through `api` and enumerates the GPU processors of every socket.
@@ -689,6 +764,48 @@ mod tests {
         assert_eq!(
             AMDSMI_LIBS,
             ["/opt/rocm/lib/libamd_smi.so", "libamd_smi.so"]
+        );
+    }
+
+    #[test]
+    fn a_failing_candidate_falls_through_to_the_next_one() {
+        let mut tried = Vec::new();
+        let r = load_first(&["/old/lib", "/missing/lib", "soname"], |n| {
+            tried.push(n.to_string());
+            match n {
+                "/old/lib" => Err(GpuError::InitFailed), // e.g. driver/library mismatch
+                "/missing/lib" => Err(GpuError::LibraryNotFound),
+                _ => Ok(n.to_string()),
+            }
+        });
+        assert_eq!(r.ok().as_deref(), Some("soname"));
+        assert_eq!(tried, ["/old/lib", "/missing/lib", "soname"]);
+    }
+
+    #[test]
+    fn the_first_working_candidate_stops_the_search() {
+        let mut tried = 0;
+        let r = load_first(&["a", "b"], |_| {
+            tried += 1;
+            Ok::<_, GpuError>(())
+        });
+        assert!(r.is_ok());
+        assert_eq!(tried, 1);
+    }
+
+    #[test]
+    fn when_every_candidate_fails_the_most_informative_error_wins() {
+        let r = load_first::<()>(&["a", "b", "c"], |n| {
+            Err(if n == "b" {
+                GpuError::InitFailed
+            } else {
+                GpuError::LibraryNotFound
+            })
+        });
+        assert_eq!(r.err(), Some(GpuError::InitFailed));
+        assert_eq!(
+            load_first::<()>(&[], |_| Ok(())).err(),
+            Some(GpuError::LibraryNotFound)
         );
     }
 
