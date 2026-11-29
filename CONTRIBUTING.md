@@ -40,8 +40,9 @@ To bump the version, change `SCHEMA_VERSION` first, then fix what the script rep
 The script reads `README.md` and every `*.md` under `doc/` and `docs/`. In the four docs above,
 every `schemaVersion` value must be the current one; mark a mention that records history with
 `<!-- schema-version: historical -->` on the same line. Elsewhere a value may be older but not
-newer, and malformed values fail. `tests/doc_versions_tests.rs` applies the same rules under
-`cargo test` (see `docs/specs/doc-schema-version-check.md`).
+newer. Malformed values, files that are not valid UTF-8 and symbolic links fail everywhere.
+`tests/doc_versions_tests.rs` applies the same rules under `cargo test` (see
+`docs/specs/doc-schema-version-check.md`).
 
 When several pull requests bump the version, the one merged later renumbers on rebase
 and reruns the script.

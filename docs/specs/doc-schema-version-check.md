@@ -18,16 +18,21 @@ apply the same rules and fail CI when a doc disagrees:
 - `tests/doc_versions_tests.rs`, run by `cargo test` in the CICD workflow.
 
 Files checked: `README.md` and every `*.md` under `doc/` and `docs/`, recursively, including
-names with spaces.
+names with spaces. Symbolic links are never followed: a link named `README.md`, or any link
+under `doc/` or `docs/` (file or directory), fails, so a link cannot point the check at, or
+hide, a file outside the tree. A checked file that is not valid UTF-8 fails, required or not.
 
-Definitions:
+Supported syntax (matching is ASCII case-insensitive and line by line):
 
-- A *version mention* is `schemaVersion`, `schema_version` or "schema version" (any case,
-  optional backticks or quotes) followed on the same line, within 16 non-digit characters, by a
-  number such as `1.49`.
-- A *current statement* is "currently", or "current" optionally followed by `schemaVersion`,
-  "schema version" or "version" and "is", then `` `"X.Y"` ``, for example currently `"1.49"`
-  or the current `schemaVersion` is `"1.49"`.
+- A *version mention* is `schemaVersion`, `schema_version` or `schema version` followed on the
+  same line, within 40 characters that are not digits, by a value. "The `schemaVersion` is
+  going to be bumped to 1.99" is a mention of 1.99. A value further away, or on the next line,
+  is not seen.
+- A *current statement* is `currently` or `current`, optionally followed by `schemaVersion`,
+  `schema_version`, `schema version` or `version` and optionally by `is`, the words separated
+  by spaces or tabs, then optional blanks and a backtick-quoted value: currently `"1.49"`,
+  the current `schemaVersion` is `"1.49"`, The current schema version is `"1.49"`. The word
+  must not be part of a longer word (`concurrently` is not a statement).
 - A value is valid when it is `MAJOR.MINOR` with 1 to 4 digits in each part. A value with a
   third part (`1.2.3`) or with longer parts is malformed. A bare number (an issue id such as
   `#240`) or a wildcard such as `1.x` is not a version and is ignored.
@@ -40,8 +45,8 @@ Rules:
    `doc/understanding-output.md`, every version mention names `SCHEMA_VERSION`, lower or
    higher values both fail. A mention that records history (for example "added in
    schemaVersion 1.40") must carry the marker `<!-- schema-version: historical -->` on the
-   same line, which allows an older value. Each required doc has at least one current
-   statement.
+   same line, which allows an older value but never a newer one. Each required doc has at
+   least one current statement.
 4. In every other Markdown file a version mention may name an older value, because specs record
    when each field was added, but never a newer one.
 5. The schema snapshot `docs/schema/<SCHEMA_VERSION>/` matches the live schema (unchanged from
@@ -51,13 +56,15 @@ The check changes no output, so the JSON export contract is unchanged.
 
 ## Tests
 
-`tests/doc_versions_tests.rs` checks the repository (one test per required doc and one for all
-files) and builds small fixture trees for each regression case: a lower stale value in a
-required doc, the historical marker, a stale current statement in a nested spec, a future value
-in a nested path, a file name with spaces, an oversized and a malformed value, a required doc
-without any version, and issue numbers or `1.x` that must be ignored. On Unix it also runs
-`scripts/check-schema-version.sh` on the same fixtures and expects the same failures, with no
-shell arithmetic error.
+`tests/doc_versions_tests.rs` checks the repository once (shared by one test for all files and
+one per required doc) and has a table of fixture cases: a lower stale value in a required doc,
+the historical marker (older allowed, newer refused), a stale current statement and an older
+mention in a nested spec, a future value in a nested path, a file name with spaces, an
+oversized and a three-part value, a required doc without a current statement, `#240` and `1.x`
+ignored, free wording within 40 characters, blanks in current statements, invalid UTF-8 in a
+required doc and elsewhere, and a symbolic link to a file outside the tree. The Rust checker
+runs on every case; on Unix the script runs on the same fixtures and must report the same set
+of problems, with no shell arithmetic error.
 
 ## Not in scope
 

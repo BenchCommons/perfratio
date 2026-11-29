@@ -5,6 +5,8 @@
 #
 # To bump the version, change SCHEMA_VERSION first, then fix what this reports.
 set -u
+# Byte-wise matching: the same results with BSD and GNU grep, and no "binary file" mode.
+export LC_ALL=C
 cd "$(dirname "$0")/.." || exit 2
 
 fail=0
@@ -34,22 +36,19 @@ const=$(grep -m1 -A1 '"schemaVersion": {' "$live" | grep -oE '"const": *"[0-9.]+
 desc=$(grep -m1 -oE 'schemaVersion [0-9]+\.[0-9]+' "$live" | grep -oE '[0-9]+\.[0-9]+')
 [ "$desc" = "$version" ] || bad "$live" "description says schemaVersion '${desc:-?}', expected $version"
 
-# 2. schemaVersion values named in Markdown (README.md and every *.md under doc/ and docs/,
-#    recursively). Rules (docs/specs/doc-schema-version-check.md):
-#    a. A "version mention" is schemaVersion, schema_version or "schema version" (any case,
-#       optional backticks or quotes) followed on the same line, within 16 non-digit
-#       characters, by MAJOR.MINOR. A "current statement" is currently/current [schemaVersion|
-#       schema version|version] [is] `"X.Y"`.
-#    b. A value with more than 4 digits in a part, or a third part (1.2.3), is malformed.
-#    c. Every current statement, in any file, names SCHEMA_VERSION.
-#    d. In the four required docs every version mention names SCHEMA_VERSION, unless its line
-#       carries the marker <!-- schema-version: historical -->. Each of them has a current
-#       statement.
-#    e. Elsewhere a version mention may be older (it records history) but not newer.
+# 2. schemaVersion values named in Markdown. The rules and the supported wording are in
+#    docs/specs/doc-schema-version-check.md; tests/doc_versions_tests.rs applies the same rules
+#    and runs this script on the same fixtures.
+#    Files: README.md and every *.md under doc/ and docs/, recursively. Symbolic links are not
+#    followed and fail. Files that are not valid UTF-8 fail.
 REQUIRED_DOCS="README.md docs/CROSS_LANGUAGE.md docs/MIGRATION.md doc/understanding-output.md"
 HIST_MARK='<!-- schema-version: historical -->'
-mention_re='(schema[ _]?version)`?"?[^0-9]{0,16}[0-9][0-9.]*'
-current_re='current(ly)?( (`?schema(version|_version| version)`?|version))?( is)? `"?[0-9][0-9.]*"?`'
+# Version mention: schemaVersion | schema_version | schema version, then up to 40 non-digits on
+# the same line, then the value.
+mention_re='schema[ _]?version[^0-9]{0,40}[0-9][0-9.]*'
+# Current statement: currently / current [schemaVersion|schema version|version] [is] `"X.Y"`,
+# words separated by blanks, optional blanks before the opening backtick.
+current_re='(^|[^a-z])current(ly)?([[:blank:]]+(`?schema(version|_version|[[:blank:]]+version)`?|version))?([[:blank:]]+is)?[[:blank:]]*`"?[0-9][0-9.]*"?`'
 
 cur_major=${version%%.*}
 cur_minor=${version#*.}
@@ -60,13 +59,17 @@ cur="$((10#$cur_major)).$((10#$cur_minor))"
 # "1." from "1.x"). No arithmetic on unvalidated input, so huge numbers cannot break the shell.
 classify() {
   t=${1%.}
-  if printf '%s\n' "$t" | grep -qE '^[0-9]{1,4}\.[0-9]{1,4}$'; then
-    echo "ok $((10#${t%%.*})) $((10#${t#*.}))"
-  elif printf '%s\n' "$t" | grep -qE '\.[0-9]'; then
-    echo bad
-  else
-    echo skip
-  fi
+  case $t in
+    *.*.*) echo bad ;;
+    *.*)
+      a=${t%%.*} b=${t#*.}
+      if [ ${#a} -ge 1 ] && [ ${#a} -le 4 ] && [ ${#b} -ge 1 ] && [ ${#b} -le 4 ]; then
+        echo "ok $((10#$a)) $((10#$b))"
+      else
+        echo bad
+      fi ;;
+    *) echo skip ;;
+  esac
 }
 # 0 when MAJOR.MINOR ($1 $2) is newer than SCHEMA_VERSION.
 is_newer() {
@@ -76,67 +79,78 @@ is_required() {
   for r in $REQUIRED_DOCS; do [ "$r" = "$1" ] && return 0; done
   return 1
 }
+# "LINE TOKEN" for each match of $1 in file $2: the token is the last number of the match.
+matches() {
+  grep -aniE "$1" "$2" | while IFS= read -r l; do
+    n=${l%%:*}
+    printf '%s\n' "${l#*:}" | grep -aoiE "$1" | sed -E 's/.*[^0-9.]([0-9][0-9.]*)[^0-9.]*$/\1/' |
+      while IFS= read -r t; do echo "$n $t"; done
+  done
+}
 
 check_markdown() { # file
   f=$1
+  if ! iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1; then
+    bad "$f" "is not valid UTF-8"
+    return
+  fi
   required=1
   is_required "$f" && required=0
+  hist=" $(grep -anF "$HIST_MARK" "$f" | cut -d: -f1 | tr '\n' ' ') "
   n_current=0
-  lineno=0
-  while IFS= read -r line || [ -n "$line" ]; do
-    lineno=$((lineno + 1))
-    case $line in *[Ss][Cc][Hh][Ee][Mm][Aa]* | *[Cc][Uu][Rr][Rr][Ee][Nn][Tt]*) ;; *) continue ;; esac
-    # c. current statements
-    while IFS= read -r tok; do
-      [ -n "$tok" ] || continue
-      # shellcheck disable=SC2046 # classify prints space-separated fields on purpose
-      set -- $(classify "$tok")
-      case $1 in
-        skip) ;;
-        bad)
-          n_current=$((n_current + 1))
-          bad "$f:$lineno" "states current schemaVersion '$tok', which is not MAJOR.MINOR" ;;
-        *)
-          n_current=$((n_current + 1))
-          [ "$2.$3" = "$cur" ] || bad "$f:$lineno" "states current schemaVersion $2.$3, expected $version" ;;
-      esac
-    done <<EOF
-$(printf '%s\n' "$line" | grep -oiE "$current_re" | grep -oE '[0-9][0-9.]*')
+  while read -r n tok; do
+    [ -n "$tok" ] || continue
+    # shellcheck disable=SC2046 # classify prints space-separated fields on purpose
+    set -- $(classify "$tok")
+    case $1 in
+      skip) ;;
+      bad)
+        n_current=$((n_current + 1))
+        bad "$f:$n" "states current schemaVersion '$tok', which is not MAJOR.MINOR" ;;
+      *)
+        n_current=$((n_current + 1))
+        [ "$2.$3" = "$cur" ] || bad "$f:$n" "states current schemaVersion $2.$3, expected $version" ;;
+    esac
+  done <<EOF
+$(matches "$current_re" "$f")
 EOF
-    # a/b/d/e. version mentions
-    historical=1
-    case $line in *"$HIST_MARK"*) historical=0 ;; esac
-    while IFS= read -r tok; do
-      [ -n "$tok" ] || continue
-      # shellcheck disable=SC2046 # classify prints space-separated fields on purpose
-      set -- $(classify "$tok")
-      case $1 in
-        skip) ;;
-        bad) bad "$f:$lineno" "names schemaVersion '$tok', which is not MAJOR.MINOR" ;;
-        *)
-          if is_newer "$2" "$3"; then
-            bad "$f:$lineno" "names schemaVersion $2.$3, newer than $version"
-          elif [ "$required" = 0 ] && [ "$historical" = 1 ] && [ "$2.$3" != "$cur" ]; then
-            bad "$f:$lineno" "names schemaVersion $2.$3, expected $version (mark a historical mention with $HIST_MARK)"
-          fi ;;
-      esac
-    done <<EOF
-$(printf '%s\n' "$line" | grep -oiE "$mention_re" | grep -oE '[0-9][0-9.]*$')
+  while read -r n tok; do
+    [ -n "$tok" ] || continue
+    # shellcheck disable=SC2046 # classify prints space-separated fields on purpose
+    set -- $(classify "$tok")
+    case $1 in
+      skip) ;;
+      bad) bad "$f:$n" "names schemaVersion '$tok', which is not MAJOR.MINOR" ;;
+      *)
+        if is_newer "$2" "$3"; then
+          bad "$f:$n" "names schemaVersion $2.$3, newer than $version"
+        elif [ "$required" = 0 ] && [ "$2.$3" != "$cur" ]; then
+          case $hist in *" $n "*) ;; *) bad "$f:$n" "names schemaVersion $2.$3, expected $version" ;; esac
+        fi ;;
+    esac
+  done <<EOF
+$(matches "$mention_re" "$f")
 EOF
-  done < "$f"
   if [ "$required" = 0 ] && [ "$n_current" = 0 ]; then
     bad "$f" "does not state the current schemaVersion, e.g. currently \`\"$version\"\`"
   fi
 }
 
 for f in $REQUIRED_DOCS; do
-  [ -f "$f" ] || bad "$f" "missing"
+  [ -e "$f" ] || [ -L "$f" ] || bad "$f" "missing"
 done
-[ -f README.md ] && check_markdown README.md
+if [ -L README.md ]; then
+  bad README.md "is a symbolic link (not followed)"
+elif [ -f README.md ]; then
+  check_markdown README.md
+fi
 # -print0 keeps file names with spaces or newlines intact.
 while IFS= read -r -d '' f; do
+  bad "${f#./}" "is a symbolic link (not followed)"
+done < <(find doc docs -type l -print0 2>/dev/null | sort -z)
+while IFS= read -r -d '' f; do
   check_markdown "${f#./}"
-done < <(find doc docs -type f -name '*.md' -print0 | sort -z)
+done < <(find doc docs -type f -name '*.md' -print0 2>/dev/null | sort -z)
 
 # 3. Contract spec header ("schemaVersion X.Y;" on the status line).
 spec=docs/specs/output-schema-contract.md
