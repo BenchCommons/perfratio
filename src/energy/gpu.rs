@@ -692,7 +692,8 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    // glibc only: the musl targets are static and have no `libc.so.6` to open
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn loaded_path_reports_the_file_behind_a_resolved_symbol() {
         let lib = DynLib::open_first(&["/nonexistent/libc.so.6", "libc.so.6"]).expect("libc");
